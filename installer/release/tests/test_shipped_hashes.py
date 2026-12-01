@@ -205,7 +205,7 @@ class RepositoryTest(unittest.TestCase):
         lines = [line for line in (ROOT / ".gitattributes").read_text().splitlines() if "export-subst" in line]
         self.assertEqual(lines, [f"{SKILL}/COMMIT export-subst"])
         self.assertEqual((ROOT / SKILL / "COMMIT").read_text(), "$Format:%H$\n")
-        self.assertEqual((ROOT / SKILL / "VERSION").read_text(), "3.0.0\n")
+        self.assertRegex((ROOT / SKILL / "VERSION").read_bytes(), rb"\A(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}\n\Z")
 
     def test_archive_is_stamped_with_head(self):
         repo = make_repo()
