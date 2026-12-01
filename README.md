@@ -244,6 +244,47 @@ When the factory may merge without a human:
 The gate's commands, generated from your answers. Each step has a time limit. Steps that
 use a shared resource run through `factory/bin/locked`.
 
+## Releasing
+
+Releases are built by `.github/workflows/release.yml`. To release a version:
+
+1. Set `installer/install-factory/VERSION` to the new version.
+2. Add its section to `installer/install-factory/CHANGELOG.md`, at the top, under a line that is
+   exactly `## X.Y.Z`. It becomes the release notes.
+3. Push both to `main`. A push that changes `VERSION` starts the workflow. It runs the tests,
+   builds the archive from that commit and publishes tag and release `vX.Y.Z`.
+
+The first release, `3.0.0`, doesn't change `VERSION`, so it is started by hand, after
+[#24](https://github.com/g23polar/factory/issues/24) and
+[#25](https://github.com/g23polar/factory/issues/25) are merged:
+
+```shell
+gh workflow run release.yml --ref main
+```
+
+If a run fails, re-run it. If it left a tag `vX.Y.Z` behind, delete the tag first: the workflow
+refuses a version whose tag exists.
+
+Once a version is released, changing a shipped file without bumping `VERSION` fails CI's
+`check-bump` job. Run the same check locally with `python3 installer/release/release.py check-bump`.
+
+A release has two assets and an attestation:
+
+- `factory-X.Y.Z.tar.gz`: the installer, `LICENSE` and `NOTICE` at the released commit.
+- `factory-X.Y.Z.tar.gz.sha256`: the archive's checksum. It only detects damage. Whoever can
+  replace the archive can replace this file too.
+- The build attestation, which GitHub stores outside the release's assets. It proves that this
+  workflow built the archive from a commit on `main`. It says nothing about whether the code is safe.
+
+To verify a downloaded archive:
+
+```shell
+shasum -a 256 -c factory-X.Y.Z.tar.gz.sha256
+gh attestation verify factory-X.Y.Z.tar.gz --repo g23polar/factory \
+  --signer-workflow g23polar/factory/.github/workflows/release.yml \
+  --source-ref refs/heads/main
+```
+
 ## Contributing
 
 Contributions are welcome. This repository runs its own factory, so the easiest way in is

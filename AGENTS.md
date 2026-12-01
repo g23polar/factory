@@ -51,3 +51,11 @@ then run:
 
 Commit the updated `installer/install-factory/shipped-hashes.json` with the change. The
 installer tests take several minutes. Run the generator again after merging the base branch.
+
+Once `installer/install-factory/VERSION` is released (its tag `vX.Y.Z` exists), a change to
+shipped files needs a `VERSION` bump and a section for the new version in
+`installer/install-factory/CHANGELOG.md`. Shipped files are the tracked files under
+`installer/install-factory` and `installer/update-factory`, except each skill's own `tests/`.
+`python3 installer/release/release.py check-bump` checks this, and that the hash list is up to
+date. CI runs it and the three test suites on pull requests and on `main`. It reports only: it
+doesn't block a direct push.
