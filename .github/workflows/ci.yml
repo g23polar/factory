@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      FACTORY_REQUIRE_HISTORY: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # factory/tests reads the installed agents, and .claude is gitignored.
+      - name: Create .claude/agents
+        run: |
+          mkdir -p .claude/agents
+          cp installer/install-factory/template/claude-agents/* .claude/agents/
+      - name: Factory tests
+        run: python3 -m unittest discover -q -s factory/tests
+      - name: Installer tests
+        run: python3 -m unittest discover -q -s installer/install-factory/tests
+      - name: Release script tests
+        run: python3 -m unittest discover -q -s installer/release/tests
+
+  check-bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check for a version bump
+        run: python3 installer/release/release.py check-bump
