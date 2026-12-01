@@ -100,6 +100,21 @@ Restart Claude Code in an Orca terminal on the repo's main checkout, label an is
 /factory <anything>   # ask about jobs, give feedback, or file a feature
 ```
 
+### Version and install records
+
+The installer has a version (`installer/install-factory/VERSION`) and, when it can tell, the
+commit it came from: stamped in a release archive, or HEAD of a clean checkout. A plain copy
+records the commit as `null`. Each install writes two records:
+
+- `factory/install.json` is committed. It holds the version, commit, install date, rtk status,
+  and a SHA-256 hash of each installed file under `factory/` and of the `AGENTS.md` section.
+- `.claude/factory-install.json` is local to your machine. It holds the version, commit, install
+  date, project line, and a hash of each installed agent and skill under `.claude/`.
+
+There are two because `.claude/` is gitignored: after a pull, `factory/` can be newer than your
+machine's `.claude/`. `config.json` and `checks.sh` are yours to edit, so they aren't hashed.
+The records describe an install. They authorise nothing: an agent or a commit can change them.
+
 ### Initial configuration
 
 The installer asks for:

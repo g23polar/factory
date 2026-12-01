@@ -1,0 +1,269 @@
+{
+  "format": 1,
+  "repo_files": {
+    ".claude/agents/approver.md": [
+      "8ceda3e886992a9ad114be3b5317f0024a70992684d750faa1a880a2f0b92373",
+      "ee56455108fdf457170ed3442f008d85a8b91bf52309ca8b00d15d12c06f2b15"
+    ],
+    ".claude/agents/builder.md": [
+      "cfe0a10a49b9c2b54677ad4c12504f82160fd8a4ce45915dbde7f50937c849f4"
+    ],
+    ".claude/agents/intake.md": [
+      "d694b35c6c766e3621bf1b1e324aa6937e3f6d83dd9caf9fc6300b02ffce5086"
+    ],
+    ".claude/agents/reviewer-code.md": [
+      "22a13f759668522bbd211a8aa0334e5a44b4b2d1fa97ac306a867b3cccf72188",
+      "5c55f8ff935cbf21c05f890c922a46a7fa6047cbafe448463f64d4f7ba1b405f"
+    ],
+    ".claude/agents/reviewer-security.md": [
+      "5f49221d84d5800071ca216cc493c768195a5dfba3a0c18f8ed590471cddc1cc",
+      "b110f48104ca4ca5fcc92251682f851fc17bedd9a98738cd7c63dda040031290"
+    ],
+    ".claude/agents/reviewer-ui.md": [
+      "33e0accf1bbe869293932348cf7046812f6e95c427e0a761c89be61714a1f2ea",
+      "738744c71f112d4c0dc11bfc4da783bf93bd0533cd9b71a5a1d0203bcf3df43e"
+    ],
+    ".claude/agents/reviewer-ux.md": [
+      "10449060ca9c3630ed59686ad9256c04fcdaea08f9592ab3672de7ea170f4917",
+      "bc645536bc0efbb6203a984d1dd4a0605938b22a32f80733767bde511a9abd03"
+    ],
+    ".claude/agents/spec-writer.md": [
+      "72e3d46d2112ebc5ca9d350e7995b5e18b0e6815decc698b949da7538b4a241e"
+    ],
+    ".claude/skills/catchup/SKILL.md": [
+      "9f04f35e85fddd5e805886a112dabe6921a48dac341f18014be9f8a086a47f10",
+      "d947cccb4a179496a289d0cf72d8bba8211071241554b720c880310e6d64eb47"
+    ],
+    ".claude/skills/factory/SKILL.md": [
+      "1302b3b411ec9a63c73dca82c9913db65c3d8816769b7542545e6b2f342e8cb2",
+      "26644f2b9a9842e6b3958a077e281363146ae03ffbd9c51220a0944ce75f7d69",
+      "2a029dc536556d3f3ee8ae39038d273bb9b162d1e06162a7bf5927eb087a4152",
+      "31e3c57222a092851e0b88a226193ffa8d5b258bb04074e37f3c99bef658a1da",
+      "96c23f4049bd4d2175d0bbe484d0a3ce2aa83bcdb407748ea6740cc06d353761",
+      "9a48a4aafa206ab5e16980f284f28bc6e833bcf3c748c031e3a4b4ce10ce9d15",
+      "c5444eb57d468a323b41e8865f3355682b5727af5cd756bf8f0fdc28edaae750",
+      "f6b1a9ee868f743a9092049ba446d49b3507cd4425c5fb587d793fd4eafe2ac6"
+    ],
+    "AGENTS.md#software-factory": [
+      "5ead24d642481f0d56e68f6c8a2f77e9ae98f49548c87d845eb58a8f88a70c79",
+      "a29bb177f8eabe6dfd508231597f8f9ad7068c0c67dd36a771274c4a75f94129",
+      "b636d4d82eb09d975c09c19af86150bc40767c217afed317b27ff4f1c27425c6",
+      "c57ebb8094da0c2622bab19077726e51d39500390b358ea734035dea99151dbe"
+    ],
+    "factory/bin/gate": [
+      "5acf7d94497a3ca0158108f620ae98ee46f08cdba9cf39e49edf02794bf747f7"
+    ],
+    "factory/bin/job": [
+      "1e3738604c1465be6ad03d80e6bfd9f108ec418f2420475a92dac8f24eb56306",
+      "23f0d4fc89b907251a627dbdde09948c39a80c2ac394053bfd1b2aa18dc8b899",
+      "4ed1f36de093f01e0c30a6111a75de08423391b174fdada58183fa77548fad8f",
+      "7adb53cb18e4588e116d7d576cd682a89c8496422080b7a5022bf3eca68d9b9c",
+      "b1f718a0c290de25ad55cb597a49c5333efca2ac307a5d15abdc615eee694758",
+      "d6f01f7299fff8a19e9c9d35c57c3bea51407993d91d2305997d24488d798d6c",
+      "e8b649213dd0b6c857c5bd55b7dafbecaece3aea10b020cdf1c87522c550f366"
+    ],
+    "factory/bin/job-diff": [
+      "6c307668d9dc880c80bb38bb440b18e8e787c8447ebfeb55341e7161885beb3e"
+    ],
+    "factory/bin/job-watch": [
+      "287df1d590ca81f38d336592592c6072a6340317f29e19274ac3ac4f9d4d2d70"
+    ],
+    "factory/bin/locked": [
+      "4fadb0ceb49dea5ca0e5e8dff31eda8e49061faac7339c939396b4231658db7c"
+    ],
+    "factory/bin/route": [
+      "e245d96e93203c4551ccbcde3dd0b9b8698d0dc167a4b142837a26aea986e3ec"
+    ],
+    "factory/bin/rtk-hook": [
+      "039e433e986a3616a0ee7254c08cb5678d2ccc7e556df33eaae04d88651b3698",
+      "fbf18bc254fc888e3f20bbed6cd1defaad83f49a774355bf0fb0a0adcc7242e0"
+    ],
+    "factory/dashboard.html": [
+      "99508421e333900965f8e2f5c5572fa1a7b78542189cd2abb6a5358ba43dbd95"
+    ],
+    "factory/tests/test_assign.py": [
+      "e96449fd829c7688dd915f954b17b47920bd3968a02a973d33cc33fdeb73da22"
+    ],
+    "factory/tests/test_auto_merge.py": [
+      "27fc345790fabe3f6e6d6f85d60ac75d7bdc70b3c223ee9b4b2f3d04b021ea3d"
+    ],
+    "factory/tests/test_blockers.py": [
+      "a563913bf2fe4016c6ab89dca07fa5a16858f208b4692e403f3b745630dda39c"
+    ],
+    "factory/tests/test_job_diff.py": [
+      "f39d9c339569cb8c3d1e483ad5774a4d86ad3c8a44c980f8ea25c70176bb9fb9"
+    ],
+    "factory/tests/test_notify.py": [
+      "628757c3da6949726f540098fc86cd875211a461c1eeb32e65dc58c32584e4b4"
+    ],
+    "factory/tests/test_orca_view.py": [
+      "0302d7d85c33eb0fb294e3c58a7805656d9e757d106b09d3392b235d3c0997ce",
+      "ccac39c34cd245137b1d77a82bcacbfa22ffdf1f89437df2b9023a4e949cecd7",
+      "fceab9b4555871d782de04c3de747b88e31f224befec35677084e9eec2a34cd6"
+    ],
+    "factory/tests/test_orca_workers.py": [
+      "10a37a8bc30e840fca058616603e73102b6da96c7f8115246d4cd8ecb28fcd13",
+      "7c3d3b240bbfb781045748946bfe7cb0d7ce989f69b76b5865ce805c6a7959fe",
+      "f61a8e70c943eea60e9e4e173dd799667b13cd617412020e9a76f9ca58893aee"
+    ],
+    "factory/tests/test_pr_label.py": [
+      "ccfe65393b26385951a53594ab1d3884e235fd97e9a861dff6773a8eb5993a41"
+    ],
+    "factory/tests/test_rtk_hook.py": [
+      "52a08f8c8aac44822709304e69c2e3f577bba8a4454e99c21e0d458e05e3b3d8",
+      "6ee2cc8f344e6aca5d89c250953d47f7b543fe15d93a7acb3c72fb574d1ccab4"
+    ]
+  },
+  "skill_files": {
+    "install-factory/SKILL.md": [
+      "44808d6455f305d66b5cf05e4c8a7c9a7fd576b71dad7e01ccdae6991b4d77e5",
+      "479060e18c009380e0af587580be2b70fd5a53d9717e54e59fc1a1e3120969ff",
+      "90552e2ba8e2c341d4a8a480aca44aaf9d3e5732a3b81940e4c56bbcf6283491",
+      "9a9f3d0306f51d74c22b114c89c8f5ec02dc651eba40606dc1f595bf055c2e2b",
+      "bd7feb160987285954399891934a8113a428671bb9e69966d0a661ce46b23ba1",
+      "c98d65cbc49c6c9a4670e442ce83a2a3468cf88914a4bceae07836ff25732e9c",
+      "c9df1c07f3c8c68762c97d1430701624e553928bb5fa63be7f576b935e8cbbc5"
+    ],
+    "install-factory/scripts/install_factory.py": [
+      "16a0e13567a03f353a4ff5ae23706406ed8e2263a1253e6d88f9e2553bd22ab1",
+      "3c804558c1606b078970cd290ff5ea401af3bfdf548b64d4426c06044fb11e5f",
+      "643eb25335917924a6fe4e426fbe1610f7ab7be6e327c6d16f39ec4ea2d5f9dd",
+      "8d0a2177e9dbfd025741a926b595d639818abe9f68dad2165442a12eacebda11",
+      "bc2ff6877734c299f6d9f2078cdec91ffcd28ea9f436ff9db5154384eddc15a0",
+      "d4d7b4ed886a649bce39580a5bbb596dbdf5f3cfb9404a8cd976fe22b76f5642",
+      "e0807f9b2739aea91308758228aeb16e04a724df0b815f295cf16030d2671b29",
+      "e5746b8e12a5f9c9ae3c1b415157633c5d28faa35634e42bd5f67d7b663efac2"
+    ],
+    "install-factory/template/AGENTS-factory-section.md": [
+      "5ead24d642481f0d56e68f6c8a2f77e9ae98f49548c87d845eb58a8f88a70c79",
+      "a29bb177f8eabe6dfd508231597f8f9ad7068c0c67dd36a771274c4a75f94129",
+      "b636d4d82eb09d975c09c19af86150bc40767c217afed317b27ff4f1c27425c6",
+      "c57ebb8094da0c2622bab19077726e51d39500390b358ea734035dea99151dbe"
+    ],
+    "install-factory/template/claude-agents/approver.md": [
+      "8ceda3e886992a9ad114be3b5317f0024a70992684d750faa1a880a2f0b92373",
+      "ee56455108fdf457170ed3442f008d85a8b91bf52309ca8b00d15d12c06f2b15"
+    ],
+    "install-factory/template/claude-agents/builder.md": [
+      "cfe0a10a49b9c2b54677ad4c12504f82160fd8a4ce45915dbde7f50937c849f4"
+    ],
+    "install-factory/template/claude-agents/intake.md": [
+      "d694b35c6c766e3621bf1b1e324aa6937e3f6d83dd9caf9fc6300b02ffce5086"
+    ],
+    "install-factory/template/claude-agents/reviewer-code.md": [
+      "22a13f759668522bbd211a8aa0334e5a44b4b2d1fa97ac306a867b3cccf72188",
+      "5c55f8ff935cbf21c05f890c922a46a7fa6047cbafe448463f64d4f7ba1b405f"
+    ],
+    "install-factory/template/claude-agents/reviewer-security.md": [
+      "5f49221d84d5800071ca216cc493c768195a5dfba3a0c18f8ed590471cddc1cc",
+      "b110f48104ca4ca5fcc92251682f851fc17bedd9a98738cd7c63dda040031290"
+    ],
+    "install-factory/template/claude-agents/reviewer-ui.md": [
+      "33e0accf1bbe869293932348cf7046812f6e95c427e0a761c89be61714a1f2ea",
+      "738744c71f112d4c0dc11bfc4da783bf93bd0533cd9b71a5a1d0203bcf3df43e"
+    ],
+    "install-factory/template/claude-agents/reviewer-ux.md": [
+      "10449060ca9c3630ed59686ad9256c04fcdaea08f9592ab3672de7ea170f4917",
+      "bc645536bc0efbb6203a984d1dd4a0605938b22a32f80733767bde511a9abd03"
+    ],
+    "install-factory/template/claude-agents/spec-writer.md": [
+      "72e3d46d2112ebc5ca9d350e7995b5e18b0e6815decc698b949da7538b4a241e"
+    ],
+    "install-factory/template/factory-skill/catchup/SKILL.md": [
+      "9f04f35e85fddd5e805886a112dabe6921a48dac341f18014be9f8a086a47f10",
+      "d947cccb4a179496a289d0cf72d8bba8211071241554b720c880310e6d64eb47"
+    ],
+    "install-factory/template/factory-skill/factory/SKILL.md": [
+      "1302b3b411ec9a63c73dca82c9913db65c3d8816769b7542545e6b2f342e8cb2",
+      "26644f2b9a9842e6b3958a077e281363146ae03ffbd9c51220a0944ce75f7d69",
+      "2a029dc536556d3f3ee8ae39038d273bb9b162d1e06162a7bf5927eb087a4152",
+      "31e3c57222a092851e0b88a226193ffa8d5b258bb04074e37f3c99bef658a1da",
+      "96c23f4049bd4d2175d0bbe484d0a3ce2aa83bcdb407748ea6740cc06d353761",
+      "9a48a4aafa206ab5e16980f284f28bc6e833bcf3c748c031e3a4b4ce10ce9d15",
+      "c5444eb57d468a323b41e8865f3355682b5727af5cd756bf8f0fdc28edaae750",
+      "f6b1a9ee868f743a9092049ba446d49b3507cd4425c5fb587d793fd4eafe2ac6"
+    ],
+    "install-factory/template/factory/bin/gate": [
+      "5acf7d94497a3ca0158108f620ae98ee46f08cdba9cf39e49edf02794bf747f7"
+    ],
+    "install-factory/template/factory/bin/job": [
+      "1e3738604c1465be6ad03d80e6bfd9f108ec418f2420475a92dac8f24eb56306",
+      "23f0d4fc89b907251a627dbdde09948c39a80c2ac394053bfd1b2aa18dc8b899",
+      "4ed1f36de093f01e0c30a6111a75de08423391b174fdada58183fa77548fad8f",
+      "7adb53cb18e4588e116d7d576cd682a89c8496422080b7a5022bf3eca68d9b9c",
+      "b1f718a0c290de25ad55cb597a49c5333efca2ac307a5d15abdc615eee694758",
+      "d6f01f7299fff8a19e9c9d35c57c3bea51407993d91d2305997d24488d798d6c",
+      "e8b649213dd0b6c857c5bd55b7dafbecaece3aea10b020cdf1c87522c550f366"
+    ],
+    "install-factory/template/factory/bin/job-diff": [
+      "6c307668d9dc880c80bb38bb440b18e8e787c8447ebfeb55341e7161885beb3e"
+    ],
+    "install-factory/template/factory/bin/job-watch": [
+      "287df1d590ca81f38d336592592c6072a6340317f29e19274ac3ac4f9d4d2d70"
+    ],
+    "install-factory/template/factory/bin/locked": [
+      "4fadb0ceb49dea5ca0e5e8dff31eda8e49061faac7339c939396b4231658db7c"
+    ],
+    "install-factory/template/factory/bin/route": [
+      "e245d96e93203c4551ccbcde3dd0b9b8698d0dc167a4b142837a26aea986e3ec"
+    ],
+    "install-factory/template/factory/bin/rtk-hook": [
+      "039e433e986a3616a0ee7254c08cb5678d2ccc7e556df33eaae04d88651b3698",
+      "fbf18bc254fc888e3f20bbed6cd1defaad83f49a774355bf0fb0a0adcc7242e0"
+    ],
+    "install-factory/template/factory/dashboard.html": [
+      "99508421e333900965f8e2f5c5572fa1a7b78542189cd2abb6a5358ba43dbd95"
+    ],
+    "install-factory/template/factory/tests/test_assign.py": [
+      "e96449fd829c7688dd915f954b17b47920bd3968a02a973d33cc33fdeb73da22"
+    ],
+    "install-factory/template/factory/tests/test_auto_merge.py": [
+      "27fc345790fabe3f6e6d6f85d60ac75d7bdc70b3c223ee9b4b2f3d04b021ea3d"
+    ],
+    "install-factory/template/factory/tests/test_blockers.py": [
+      "a563913bf2fe4016c6ab89dca07fa5a16858f208b4692e403f3b745630dda39c"
+    ],
+    "install-factory/template/factory/tests/test_job_diff.py": [
+      "f39d9c339569cb8c3d1e483ad5774a4d86ad3c8a44c980f8ea25c70176bb9fb9"
+    ],
+    "install-factory/template/factory/tests/test_notify.py": [
+      "628757c3da6949726f540098fc86cd875211a461c1eeb32e65dc58c32584e4b4"
+    ],
+    "install-factory/template/factory/tests/test_orca_view.py": [
+      "0302d7d85c33eb0fb294e3c58a7805656d9e757d106b09d3392b235d3c0997ce",
+      "ccac39c34cd245137b1d77a82bcacbfa22ffdf1f89437df2b9023a4e949cecd7",
+      "fceab9b4555871d782de04c3de747b88e31f224befec35677084e9eec2a34cd6"
+    ],
+    "install-factory/template/factory/tests/test_orca_workers.py": [
+      "10a37a8bc30e840fca058616603e73102b6da96c7f8115246d4cd8ecb28fcd13",
+      "7c3d3b240bbfb781045748946bfe7cb0d7ce989f69b76b5865ce805c6a7959fe",
+      "f61a8e70c943eea60e9e4e173dd799667b13cd617412020e9a76f9ca58893aee"
+    ],
+    "install-factory/template/factory/tests/test_pr_label.py": [
+      "ccfe65393b26385951a53594ab1d3884e235fd97e9a861dff6773a8eb5993a41"
+    ],
+    "install-factory/template/factory/tests/test_rtk_hook.py": [
+      "52a08f8c8aac44822709304e69c2e3f577bba8a4454e99c21e0d458e05e3b3d8",
+      "6ee2cc8f344e6aca5d89c250953d47f7b543fe15d93a7acb3c72fb574d1ccab4"
+    ],
+    "install-factory/tests/test_install_factory.py": [
+      "25a7dd8b7a85b23036594f1ab4aa22c93e20ea67ff3037ab7438dd5025391b77",
+      "60a87010931bf4bf9fd03e314e6eee1ce366742b061f6e646f722a769fb85b10",
+      "77b00f3ad482cadf0a84eefbc77b948e70f6db8f4f656a978eaba4f45c8dd11d",
+      "918ef3f514d7f116ab9c430c380c4384ad987a2ec6e84199f60eae3057bc7757",
+      "9339ef3c9370d2c571ca3972473ffa2f2bc6d68c0081659ab6bc6e679546195e",
+      "9dec1d16c8c3bd0acb7437423567b764e9c4e1551925da8c0290125a8a8455e9",
+      "a93308a5d81c0b1f5d938f37215ef221f0b7f2e08c2ff4907feff26302a660f5",
+      "b0321afc0dd175600bb3c918fc0bc21e3e84403e7d5004a0cd6c0928de453047",
+      "b4d3ab109126e76460b82a4b6ff8a3880c92234090e796449999f6c704cc0e15",
+      "b7ec0adc31760b2d1af1b9bdc31888dd740b543476f6f145b319b38263acd325",
+      "bc71795e7fec3684d82e3cae9e8d8e415d094fa0581744e8ee7a0a3a99994c11",
+      "c983f62f4cd28e43302e9138f42edb973861fc19c00cb7db95a09a6b8f06e4fc",
+      "eeeb49d8d35aa87adfb39a113282e0f72428e29bf04d38fafe8e7de8255de608",
+      "f958d053ed1f91b998b0443c517ac12e429772b3d28efbb66de23a98248800ac"
+    ],
+    "install-factory/tests/test_manifest.py": [
+      "cd02ec0697f6b2fc83d0d5dd972211978c060cf8cc0cb0eb7443c6029291ebc9"
+    ]
+  }
+}

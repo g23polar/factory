@@ -25,7 +25,9 @@ files and keeps factory/jobs/ (job state).
 
 import argparse
 import datetime as dt
+import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
@@ -33,11 +35,14 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple, Optional
 
 SKILL = Path(__file__).resolve().parents[1]
 TEMPLATE = SKILL / "template"
-SOURCE = "reference factory snapshot @ f79ea9d (2026-11-24)"
-INSTALLER_VERSION = "2.0"
+SHIPPED_HASHES = SKILL / "shipped-hashes.json"
+VERSION = re.compile(rb"((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})\n?")
+COMMIT = re.compile(rb"([0-9a-f]{40})\n?")
+RECORD_FORMAT = 1
 
 # Factory agents run as their own sessions in bypassPermissions (intake excepted), so the
 # project's deny rules are their guard. Merged into .claude/settings.local.json; never removed.
@@ -61,6 +66,13 @@ PRICES = {
 # Agents copied into .claude/agents/. Project agents (ios-developer, architecture, ...) are not factory agents.
 FACTORY_AGENTS = ["approver", "builder", "intake", "reviewer-code", "reviewer-security",
                   "reviewer-ui", "reviewer-ux", "spec-writer"]
+
+FACTORY_BIN = ["job", "gate", "route", "locked", "job-watch", "job-diff", "rtk-hook"]
+FACTORY_SKILLS = ["factory", "catchup"]
+INTAKE = ".claude/agents/intake.md"
+PROJECT_PLACEHOLDER = "{{PROJECT_LINE}}"
+AGENTS_SECTION = "AGENTS.md#software-factory"
+AGENTS_HEADING = "## Software factory"
 
 LABELS = {
     "factory": ("0E8A16", "Queued for the software factory"),
@@ -95,6 +107,173 @@ def default_branch(repo):
         return res.stdout.strip().split("/", 1)[-1]
     res = run(["git", "branch", "--show-current"], repo)
     return res.stdout.strip() or "main"
+
+
+# ---------- version and commit ----------
+
+def installer_version():
+    try:
+        match = VERSION.fullmatch((SKILL / "VERSION").read_bytes())
+    except OSError as e:
+        die(f"cannot read VERSION: {e}")
+    if not match:
+        die(f"{SKILL / 'VERSION'} must hold exactly X.Y.Z")
+    return match.group(1).decode()
+
+
+def skill_git(*args):
+    """Output of a git command run in the skill directory, or None when it fails or git is missing."""
+    try:
+        res = subprocess.run(["git", *args], cwd=SKILL, capture_output=True)
+    except OSError:
+        return None
+    return res.stdout if res.returncode == 0 else None
+
+
+def source_commit():
+    """The commit stamped by `git archive`, else HEAD of a clean checkout of this repository, else None."""
+    try:
+        stamped = COMMIT.fullmatch((SKILL / "COMMIT").read_bytes())
+    except OSError:
+        stamped = None
+    if stamped:
+        return stamped.group(1).decode()
+    if skill_git("rev-parse", "--show-prefix") != b"installer/install-factory/\n":
+        return None
+    if skill_git("ls-files", "--error-unmatch", "--", "scripts/install_factory.py") is None:
+        return None
+    if skill_git("status", "--porcelain", "--", ".") != b"":
+        return None
+    head = COMMIT.fullmatch(skill_git("rev-parse", "HEAD") or b"")
+    return head.group(1).decode() if head else None
+
+
+# ---------- shipped files and their hashes ----------
+
+class ShippedFile(NamedTuple):
+    data: bytes
+    mode: int
+    record: str  # "committed" (factory/install.json) or "local" (.claude/factory-install.json)
+
+
+class ShippedMatch(NamedTuple):
+    """Result of is_shipped: truthy when shipped; project_line is the line found filled in, if any."""
+    shipped: bool
+    project_line: Optional[str] = None
+
+    def __bool__(self):
+        return self.shipped
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def installed_path(template_path):
+    """Installed POSIX path (or AGENTS_SECTION) of a path under template/; None when it has no mapping."""
+    if template_path == "AGENTS-factory-section.md":
+        return AGENTS_SECTION
+    if template_path == "factory/dashboard.html" or re.fullmatch(r"factory/(bin/[^/]+|tests/[^/]+\.py)", template_path):
+        return template_path
+    agent = re.fullmatch(r"claude-agents/([^/]+\.md)", template_path)
+    if agent:
+        return f".claude/agents/{agent.group(1)}"
+    skill = re.fullmatch(r"factory-skill/([^/]+/SKILL\.md)", template_path)
+    if skill:
+        return f".claude/skills/{skill.group(1)}"
+    return None
+
+
+def shipped_files(project_line):
+    """Every file an install copies: installed POSIX path -> ShippedFile, project line filled in."""
+    sources = [f"factory/bin/{name}" for name in FACTORY_BIN]
+    sources += sorted(f"factory/tests/{src.name}" for src in (TEMPLATE / "factory" / "tests").glob("*.py"))
+    sources += ["factory/dashboard.html"]
+    sources += [f"claude-agents/{name}.md" for name in FACTORY_AGENTS]
+    sources += [f"factory-skill/{skill}/SKILL.md" for skill in FACTORY_SKILLS]
+    files = {}
+    for source in sources:
+        path = installed_path(source)
+        data = (TEMPLATE / source).read_bytes()
+        if path == INTAKE:
+            data = data.replace(PROJECT_PLACEHOLDER.encode(), project_line.strip().encode("utf-8"))
+        if path.startswith(".claude/agents/"):
+            assert b"{{" not in data, f"unfilled placeholder in {path}"
+        files[path] = ShippedFile(data, 0o755 if path.startswith("factory/bin/") else 0o644,
+                                  "local" if path.startswith(".claude/") else "committed")
+    return files
+
+
+def factory_section(data):
+    """The `## Software factory` section of AGENTS.md bytes, ending in one newline; None when there is none."""
+    lines = data.split(b"\n")
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == AGENTS_HEADING.encode()), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith((b"# ", b"## "))), len(lines))
+    return b"\n".join(lines[start:end]).rstrip() + b"\n"
+
+
+def parse_shipped_hashes(data):
+    """The shipped-hashes.json content; ValueError when it is malformed."""
+    known = json.loads(data)
+    if not isinstance(known, dict) or set(known) != {"format", "repo_files", "skill_files"} \
+            or known["format"] != RECORD_FORMAT:
+        raise ValueError("expected format 1 with repo_files and skill_files")
+    for section in ("repo_files", "skill_files"):
+        if not isinstance(known[section], dict):
+            raise ValueError(f"{section} is not an object")
+        for path, hashes in known[section].items():
+            if not isinstance(hashes, list) or \
+                    not all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes):
+                raise ValueError(f"{section}[{path!r}] is not a list of SHA-256 hashes")
+    return known
+
+
+def load_shipped_hashes():
+    try:
+        return parse_shipped_hashes(SHIPPED_HASHES.read_bytes())
+    except (OSError, ValueError) as e:
+        die(f"cannot read {SHIPPED_HASHES}: {e}")
+
+
+def is_shipped(path, data, known):
+    """Whether data was ever shipped at path. known maps path -> hashes; for AGENTS_SECTION, data is the
+    factory_section. A filled-in intake.md counts, and its project line is returned in the result."""
+    hashes = known.get(path, ())
+    if sha256(data) in hashes:
+        return ShippedMatch(True)
+    if path != INTAKE or not hashes:
+        return ShippedMatch(False)
+    lines = data.split(b"\n")
+    count = len(lines) - (lines[-1] == b"")  # a final newline ends the last line, it doesn't start another
+    for size in range(1, count + 1):
+        prefix = hashlib.sha256()
+        for start in range(count - size + 1):
+            digest = prefix.copy()
+            digest.update(b"\n".join([PROJECT_PLACEHOLDER.encode(), *lines[start + size:]]))
+            if digest.hexdigest() in hashes:
+                block = b"\n".join(lines[start:start + size])
+                return ShippedMatch(True, block.decode("utf-8", "surrogateescape"))
+            prefix.update(lines[start] + b"\n")
+    return ShippedMatch(False)
+
+
+def write_json(path, value):
+    """Write indented JSON through a temp file in the same directory, mode 0644."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json_text(value))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def json_text(value):
+    return json.dumps(value, indent=2) + "\n"
 
 
 # ---------- stack detection ----------
@@ -359,32 +538,21 @@ def write_config(answers, base_branch):
     return json.dumps(config, indent=2) + "\n"
 
 
-def copy_factory_files(repo, force):
-    fdir = repo / "factory"
-    for name in ("job", "gate", "route", "locked", "job-watch", "job-diff", "rtk-hook"):
-        dst = fdir / "bin" / name
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(TEMPLATE / "factory" / "bin" / name, dst)
-        dst.chmod(0o755)
-    (fdir / "tests").mkdir(parents=True, exist_ok=True)
-    for src in (TEMPLATE / "factory" / "tests").glob("*.py"):
-        shutil.copy2(src, fdir / "tests" / src.name)
-    shutil.copy2(TEMPLATE / "factory" / "dashboard.html", fdir / "dashboard.html")
+def write_shipped(repo, shipped, record):
+    for path, file in shipped.items():
+        if file.record == record:
+            dst = repo / path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(file.data)
+            dst.chmod(file.mode)
 
 
-def copy_agents(repo, project_line):
-    adir = repo / ".claude" / "agents"
-    adir.mkdir(parents=True, exist_ok=True)
-    for name in FACTORY_AGENTS:
-        text = (TEMPLATE / "claude-agents" / f"{name}.md").read_text()
-        if name == "intake":
-            text = text.replace("{{PROJECT_LINE}}", project_line.strip())
-        assert "{{" not in text, f"unfilled placeholder in {name}.md"
-        (adir / f"{name}.md").write_text(text)
-    for skill in ("factory", "catchup"):
-        skill_dir = repo / ".claude" / "skills" / skill
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(TEMPLATE / "factory-skill" / skill / "SKILL.md", skill_dir / "SKILL.md")
+def copy_factory_files(repo, shipped):
+    write_shipped(repo, shipped, "committed")
+
+
+def copy_agents(repo, shipped):
+    write_shipped(repo, shipped, "local")
 
 
 def ensure_agents_section(repo):
@@ -392,7 +560,7 @@ def ensure_agents_section(repo):
     path = repo / "AGENTS.md"
     if path.exists():
         text = path.read_text()
-        if "## Software factory" in text:
+        if AGENTS_HEADING in text:
             return "kept (section already present)"
         path.write_text(text.rstrip() + "\n\n" + section)
         return "appended section"
@@ -448,16 +616,30 @@ def ensure_gitignore(repo):
     return missing
 
 
-def ensure_agent_log(repo, stamp, summary):
+def ensure_agent_log(repo, stamp, version, commit, summary):
     path = repo / ".claude" / "agent-usage.md"
     entry = (f"\n## {stamp} — Software factory installed\n\n"
-             f"**Task:** install the software factory ({SOURCE}) via install-factory {INSTALLER_VERSION}.\n\n"
+             f"**Task:** install the software factory via install-factory {version} "
+             f"({f'commit {commit}' if commit else 'commit unknown'}).\n\n"
              f"**Tools/skills:** install-factory skill, `install_factory.py`.\n\n"
              f"**Outcome:** {summary}\n")
     if path.exists():
         path.write_text(path.read_text().rstrip() + "\n" + entry)
     else:
         path.write_text("# Agent Usage Log\n\nComprehensive log of main-agent, subagent, and tool/skill use.\n" + entry)
+
+
+def record_hashes(repo, shipped, agents_md, known):
+    """(committed files, committed edited, local files): path -> SHA-256 as installed, and the edited paths."""
+    hashes = {record: {path: sha256(file.data) for path, file in shipped.items() if file.record == record}
+              for record in ("committed", "local")}
+    committed, edited = hashes["committed"], []
+    section = factory_section((repo / "AGENTS.md").read_bytes())
+    if section is not None:
+        committed[AGENTS_SECTION] = sha256(section)
+        if agents_md.startswith("kept") and not is_shipped(AGENTS_SECTION, section, known["repo_files"]):
+            edited.append(AGENTS_SECTION)
+    return dict(sorted(committed.items())), edited, dict(sorted(hashes["local"].items()))
 
 
 def create_labels(repo):
@@ -495,35 +677,44 @@ def cmd_install(args):
     if (repo / "factory").exists() and not args.force:
         die("factory/ already exists; re-run with --force to rewrite the factory files (factory/jobs/ is kept)")
 
+    version = installer_version()
+    known = load_shipped_hashes()
+    shipped = shipped_files(answers["project_line"])
+    commit = source_commit()
     base = answers.get("base_branch") or default_branch(repo)
     keep_jobs = (repo / "factory" / "jobs").exists()
-    copy_factory_files(repo, args.force)
+    copy_factory_files(repo, shipped)
     (repo / "factory" / "config.json").write_text(write_config(answers, base))
     checks_path = repo / "factory" / "checks.sh"
     checks_path.write_text(checks_sh(answers["checks"], base))
     checks_path.chmod(0o755)
-    copy_agents(repo, answers["project_line"])
+    copy_agents(repo, shipped)
     deny_added = ensure_deny_rules(repo)
     rtk_status, rtk, rtk_deny_added = wire_rtk(repo, answers.get("rtk", False))
     deny_added += rtk_deny_added
     agents_md = ensure_agents_section(repo)
     added_ignores = ensure_gitignore(repo)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-    install_meta = {"source": SOURCE, "installer": INSTALLER_VERSION, "installed_at": stamp, "rtk": rtk_status}
+    committed, edited, local = record_hashes(repo, shipped, agents_md, known)
+    meta = {"format": RECORD_FORMAT, "version": version, "commit": commit, "installed_at": stamp}
+    install_meta = {**meta, "rtk": rtk_status}
     if rtk_status == "wired":
         install_meta.update(rtk_path=rtk[0], rtk_version=rtk[1])
-    (repo / "factory" / "install.json").write_text(json.dumps(install_meta, indent=2) + "\n")
+    write_json(repo / "factory" / "install.json", {**install_meta, "files": committed, "edited": edited})
+    write_json(repo / ".claude" / "factory-install.json",
+               {**meta, "project_line": answers["project_line"].strip(), "files": local, "edited": []})
 
     labels = "skipped (--no-labels)" if args.no_labels else create_labels(repo)
     checks_result = verify(repo)
     summary = f"checks: {len(answers['checks'])} steps; AGENTS.md {agents_md}; " \
               f"jobs kept: {keep_jobs}; verify: {checks_result}"
-    ensure_agent_log(repo, stamp, summary)
+    ensure_agent_log(repo, stamp, version, commit, summary)
 
     written = ["factory/bin/{job,gate,route,locked,job-watch,job-diff,rtk-hook}", "factory/dashboard.html",
                "factory/tests/", "factory/config.json", "factory/checks.sh", "factory/install.json",
                ".claude/agents/ (8 factory agents)", ".claude/skills/factory/SKILL.md",
-               ".claude/skills/catchup/SKILL.md", ".claude/agent-usage.md", ".claude/settings.local.json (deny rules)"]
+               ".claude/skills/catchup/SKILL.md", ".claude/factory-install.json", ".claude/agent-usage.md",
+               ".claude/settings.local.json (deny rules)"]
     if rtk_status == "wired":
         written.append(".claude/settings.local.json (PreToolUse hook factory/bin/rtk-hook)")
     result = {
