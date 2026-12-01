@@ -91,8 +91,8 @@ python3 ~/.claude/skills/install-factory/scripts/install_factory.py install <rep
 It writes:
 
 - `factory/`: `bin/{job,gate,route,locked,job-watch,job-diff,rtk-hook}`, `dashboard.html`, `tests/`, a generated
-  `config.json` (its `protected_paths` include `factory/install.json` and `.rtk/**`) and `checks.sh`, and `install.json` (the source
-  snapshot, installer version and rtk status: `absent`, `declined`, `wired` or `already-global`)
+  `config.json` (its `protected_paths` include `factory/install.json` and `.rtk/**`) and `checks.sh`, and `install.json`,
+  the committed install record (see "Version and install records")
 - `factory/bin/rtk-hook`: always installed, and inert unless `install.json` has an `rtk_path`.
   It runs that path only if it is absolute, named `rtk` and outside the repo.
   A PreToolUse wrapper around `rtk hook claude`: it acts only in `bypassPermissions` sessions
@@ -102,6 +102,7 @@ It writes:
   `approver`, `reviewer-code`, `reviewer-security`, `reviewer-ux`, `reviewer-ui`)
 - `.claude/skills/factory/SKILL.md`, the `/factory` orchestrator
 - `.claude/skills/catchup/SKILL.md`, `/catchup`: a read-only digest of overnight factory activity
+- `.claude/factory-install.json`: the local install record
 - `.claude/agent-usage.md`: the log, created or appended to
 - `.claude/settings.local.json`: baseline deny rules for `rm`, `rmdir`, `unlink` and
   `find -delete`, merged in (never removed). Agents run as their own sessions in
@@ -116,6 +117,32 @@ It writes:
 
 It then runs verification: the factory's policy tests, `bash -n` on `checks.sh`
 and `factory/bin/job summary`. Exit 0 means all three passed. Read the JSON output.
+
+### Version and install records
+
+The installer's version is in `VERSION` (strict `X.Y.Z`; anything else stops the install
+before it writes). Its source commit is the one `git archive` stamped into `COMMIT`, else git
+HEAD when the skill runs from a clean checkout of its own repository, else `null` (for
+example a plain copy under `~/.claude/skills/`).
+
+Every install writes two records. Both hold `format`, `version`, `commit`, `installed_at`,
+`files` (path → SHA-256 of the bytes as installed) and `edited`:
+
+- `factory/install.json` is **committed**. Its `files` are `factory/bin/*`, `factory/tests/*.py`,
+  `factory/dashboard.html` and the AGENTS.md section (`AGENTS.md#software-factory`). It also has
+  the rtk status, `rtk`: `absent`, `declined`, `wired` or `already-global`; `wired` adds
+  `rtk_path` and `rtk_version`. `edited` names the AGENTS.md section when the install kept an
+  existing one that was never shipped.
+- `.claude/factory-install.json` is **local** (gitignored). Its `files` are the factory agents
+  and skills under `.claude/`. It also has the `project_line` filled into `intake.md`.
+
+There are two because `.claude/` is gitignored: after a pull, the committed `factory/` can be
+newer than that machine's `.claude/`. `config.json`, `checks.sh`, `.gitignore`,
+`settings.local.json` and `agent-usage.md` are not hashed. The records describe an install; they
+authorise nothing, since an agent or a commit can change either.
+
+`shipped-hashes.json` lists every hash the installer has ever shipped, so an unedited file from
+an older install can be recognised.
 
 ## 4. Report
 

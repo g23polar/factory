@@ -37,3 +37,17 @@ the factory merges a PR by itself only when intake rated it `low` risk, it has n
 else waits for a human, labeled `factory:needs-human`. `factory/bin/`,
 `factory/tests/`, `factory/checks.sh` and `factory/config.json` are protected: no
 job may change them.
+
+## Changing the installer
+
+`factory/checks.sh` runs neither the installer tests nor the hash generator, so the gate
+doesn't catch a mistake here. After any change under `installer/install-factory` or
+`installer/update-factory`, `git add` the change (the generator sees only tracked files),
+then run:
+
+    python3 installer/release/shipped_hashes.py
+    python3 -m unittest discover -q -s installer/install-factory/tests
+    python3 -m unittest discover -q -s installer/release/tests
+
+Commit the updated `installer/install-factory/shipped-hashes.json` with the change. The
+installer tests take several minutes. Run the generator again after merging the base branch.
