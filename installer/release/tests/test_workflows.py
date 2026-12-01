@@ -266,7 +266,8 @@ class RulesTest(unittest.TestCase):
     def test_unsupported_yaml_is_rejected(self):
         for text in ("", "# only a comment\n", "a: {b: c}\n", "a: >\n  b\n", "a: |-\n  b\n", "a: &x b\n", "a: *x\n",
                      '"run": x\n', "a: 'x'\n", "a: b\na: c\n", "a:\tb\n", "a: b: c\n", "- a\n  b\n",
-                     "a:\n  b: c\n d: e\n", "a: b\n  c: d\n", "a\n", "a: [b, [c]]\n", "? a\n: b\n", "a: |\n", "a:\n  - b\n"):
+                     "a:\n  b: c\n d: e\n", "a: b\n  c: d\n", "a\n", "a: [b, [c]]\n", "? a\n: b\n", "a: |\n",
+                     "a:\n  - b\n"):
             with self.subTest(text=text):
                 self.assertRaises(ValueError, parse, text)
 
