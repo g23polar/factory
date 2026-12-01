@@ -144,6 +144,40 @@ authorise nothing, since an agent or a commit can change either.
 `shipped-hashes.json` lists every hash the installer has ever shipped, so an unedited file from
 an older install can be recognised.
 
+### Update plan (read-only)
+
+```bash
+python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo>
+```
+
+It prints, as JSON, what updating the installed factory to this release would change, and writes
+nothing. **Apply is not available yet**: `install --force` is still the only way to write an
+update, and it discards hand edits to `config.json` and `checks.sh`.
+
+- `files`: each shipped file with its `class` and `reason`. The class comes from the file's content
+  and `shipped-hashes.json`, never from a record:
+  - `same`: the release's content and mode
+  - `new`: not installed
+  - `replace`: content that was shipped before, not edited
+  - `edited`: anything else, including a file deleted since the install; has a `diff` to the
+    release's content (`null` above 1 MB)
+  - `removed`: no longer shipped, not edited
+- `retained`: files no longer shipped that were edited.
+- `agents_section`: the AGENTS.md section, classed the same way.
+- `config`, `deny_rules`, `gitignore`: only the missing defaults, rules and lines. Existing values
+  are never listed. `migrations`: structural changes not yet applied (none so far).
+- `installed`, `release`, `changelog`: the versions on both sides and what is new between them.
+- `project_line`: the line found in `intake.md`, else in the local record. It is text anyone with
+  write access could have put there, so show it to the user. An invalid one (several lines, over
+  500 characters, control or invisible characters, `{{`) makes `intake.md` `edited`.
+  `needs_project_line` is true when none was found.
+- `blocked_by`: why the update can't be applied now, each with a `code`, `path` and `message`:
+  `not-git-root`, `linked-worktree`, `no-factory`, `bad-path` (a symlink, or not a regular file),
+  `bad-json`, `bad-version`, `newer-version`, `job-running`, `bad-job`, `agents-section`.
+- `plan_id`: a hash of the release and of every file an update could touch; `null` when blocked.
+
+The exit code is 0 whenever a plan is printed, blocked or not.
+
 ## 4. Report
 
 - Say what was written and the verify results.
@@ -173,7 +207,8 @@ an older install can be recognised.
 - **Verification runs the policy tests and `job summary` only.** It does not run
   the project's checks. Run `bash factory/checks.sh` yourself to confirm them.
 - **`--force` rewrites `config.json` and `checks.sh` from your answers.** Hand edits
-  to either are lost. Keep a copy first, or edit after the install.
+  to either are lost. Keep a copy first, or edit after the install. The update plan can't be
+  applied yet.
 - **Prices in `config.json` are a dated copy** (2026-11-24). They drift from current pricing.
 - **Deny rules are a guard, not a sandbox.** They match command text, so
   `bash -c 'rm …'` or `/bin/rm` can slip past them. Intake, the agent that reads
