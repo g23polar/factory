@@ -115,6 +115,23 @@ There are two because `.claude/` is gitignored: after a pull, `factory/` can be 
 machine's `.claude/`. `config.json` and `checks.sh` are yours to edit, so they aren't hashed.
 The records describe an install. They authorise nothing: an agent or a commit can change them.
 
+### Update plan
+
+To see what updating an installed factory to this version would change, run:
+
+```shell
+python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo>
+```
+
+It prints a JSON plan and writes nothing. Each shipped file is classed by its content as `same`,
+`new`, `replace` (shipped before, not edited), `edited` (with a diff) or `removed`; edited files
+that are no longer shipped are listed in `retained`. The plan also lists missing config defaults,
+deny rules and `.gitignore` lines, and shows the project line it found. `blocked_by` lists what
+would stop an update, such as a running job, a symlinked path or an unreadable config.
+
+Apply is not available yet: `install --force` is still the only way to write an update, and it
+discards hand edits to `config.json` and `checks.sh`.
+
 ### Initial configuration
 
 The installer asks for:
