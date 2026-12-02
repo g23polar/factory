@@ -21,6 +21,7 @@ from unittest import mock
 
 SKILL = Path(__file__).resolve().parents[1]
 INSTALLER = SKILL / "scripts" / "install_factory.py"
+VERSION = (SKILL / "VERSION").read_text().strip()
 INTAKE = ".claude/agents/intake.md"
 SECTION = "AGENTS.md#software-factory"
 PLACEHOLDER = "{{PROJECT_LINE}}"
@@ -140,7 +141,7 @@ class RecordsTest(unittest.TestCase):
         self.assertEqual(set(self.local), keys | {"project_line"})
         for record in (self.committed, self.local):
             self.assertEqual(record["format"], 1)
-            self.assertEqual(record["version"], "3.0.0")
+            self.assertEqual(record["version"], VERSION)
             self.assertRegex(record["installed_at"], r"\A\d{4}-\d\d-\d\d\Z")
             self.assertEqual(record["edited"], [])
         self.assertEqual(self.local["project_line"], "A tiny test project.")
@@ -168,7 +169,7 @@ class RecordsTest(unittest.TestCase):
     def test_result_and_agent_log_name_the_install(self):
         self.assertIn(".claude/factory-install.json", self.result["written"])
         log = (self.repo / ".claude/agent-usage.md").read_text()
-        self.assertIn("install-factory 3.0.0", log)
+        self.assertIn(f"install-factory {VERSION}", log)
         self.assertIn(self.committed["commit"] or "commit unknown", log)
 
     def test_rtk_fields_stay_top_level(self):
@@ -194,7 +195,7 @@ class RecordsTest(unittest.TestCase):
         res = subprocess.run([sys.executable, "-I", str(INSTALLER), "install", str(repo), "--answers",
                               write_answers(ANSWERS), "--no-labels"], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(records(repo)[0]["version"], "3.0.0")
+        self.assertEqual(records(repo)[0]["version"], VERSION)
 
 
 class AgentsSectionTest(unittest.TestCase):

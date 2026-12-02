@@ -1,0 +1,21 @@
+# Changelog
+
+Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
+
+## 3.0.0
+
+### The factory
+- `/factory run` takes open GitHub issues labelled `factory` through intake, spec, build, gate, review and approval, with one worktree, branch and draft PR per issue.
+- Every agent runs as its own Claude Code session in an Orca tab that the user can open and talk to. `job notify` alerts the user when an agent waits on them.
+- `factory/checks.sh` runs the repository's own checks as the gate. Checks that share a test resource run one at a time through `factory/bin/locked`, and a busy resource is reported as BUSY, not as a failure.
+- Reviewers are chosen by risk and surface, and read the diff from `factory/bin/job-diff`.
+- A script-enforced policy decides what may merge without a human. Everything else is labelled `factory:needs-human` on the issue and the PR.
+- Issues that GitHub lists as blocked by an open issue are held back.
+- `/factory hack` makes a small change on the base branch when the user asks for it, and `/catchup` summarises recent factory activity.
+- A dashboard shows jobs, stages and cost.
+
+### The installer
+- `/install-factory` detects the repository's stack, proposes checks and installs the factory.
+- It records the installer version, the source commit and the hash of each installed file in `factory/install.json` and `.claude/factory-install.json`.
+- `shipped-hashes.json` lists the hash of every version of every shipped file.
+- Optional rtk: agent shell output can be compressed through `factory/bin/rtk-hook`, off by default.

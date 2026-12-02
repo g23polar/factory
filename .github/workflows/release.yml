@@ -1,0 +1,148 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths: [installer/install-factory/VERSION]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      FACTORY_REQUIRE_HISTORY: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # factory/tests reads the installed agents, and .claude is gitignored.
+      - name: Create .claude/agents
+        run: |
+          mkdir -p .claude/agents
+          cp installer/install-factory/template/claude-agents/* .claude/agents/
+      - name: Factory tests
+        run: python3 -m unittest discover -q -s factory/tests
+      - name: Installer tests
+        run: python3 -m unittest discover -q -s installer/install-factory/tests
+      - name: Release script tests
+        run: python3 -m unittest discover -q -s installer/release/tests
+      - name: Check the hash list
+        run: python3 installer/release/shipped_hashes.py --check
+
+  build:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Get the version
+        id: version
+        run: |
+          version="$(python3 installer/release/release.py version)"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Check that the tag doesn't exist
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tag="$(git ls-remote origin "refs/tags/v$VERSION")"
+          if [ -n "$tag" ]; then
+            echo "tag v$VERSION already exists" >&2
+            exit 1
+          fi
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir dist
+          python3 installer/release/release.py notes dist/notes.md
+          python3 installer/release/release.py build "$GITHUB_SHA" dist
+          for file in "factory-$VERSION.tar.gz" "factory-$VERSION.tar.gz.sha256" notes.md; do
+            if [ ! -f "dist/$file" ]; then
+              echo "dist/$file is missing" >&2
+              exit 1
+            fi
+          done
+      # overwrite: a re-run of every job uploads the same name again.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/factory-${{ steps.version.outputs.version }}.tar.gz
+            dist/factory-${{ steps.version.outputs.version }}.tar.gz.sha256
+            dist/notes.md
+          if-no-files-found: error
+          overwrite: true
+
+  # Never runs code from the repository: no checkout, only what build uploaded.
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Check the version
+        env:
+          LC_ALL: C
+        run: |
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "not a version" >&2
+            exit 1
+          fi
+      - name: Check the archive
+        run: |
+          cd dist
+          line="$(shasum -a 256 "factory-$VERSION.tar.gz")"
+          printf '%s\n' "$line" | cmp - "factory-$VERSION.tar.gz.sha256"
+      - name: Check that the tag doesn't exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          response="$(gh api --include "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" || true)"
+          status="${response%%$'\n'*}"
+          if ! [[ "$status" =~ ^HTTP/[0-9.]+\ 404([^0-9]|$) ]]; then
+            echo "expected a 404 for tag v$VERSION, got: ${status:-no response}" >&2
+            exit 1
+          fi
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/factory-${{ env.VERSION }}.tar.gz
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file notes.md \
+            "factory-$VERSION.tar.gz" "factory-$VERSION.tar.gz.sha256"
