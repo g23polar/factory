@@ -206,7 +206,7 @@ class CheckBumpTest(ReleaseTestCase):
     def test_added_update_factory_fails(self):
         self.tag()
         path = "installer/update-factory/SKILL.md"
-        (self.repo / path).parent.mkdir()
+        (self.repo / path).parent.mkdir(exist_ok=True)
         (self.repo / path).write_text("new\n")
         git(self.repo, "add", "-A")
         generate(self.repo)
@@ -343,7 +343,7 @@ class BuildTest(ReleaseTestCase):
 
     def test_update_factory_is_included_when_tracked(self):
         path = "installer/update-factory/SKILL.md"
-        (self.repo / path).parent.mkdir()
+        (self.repo / path).parent.mkdir(exist_ok=True)
         (self.repo / path).write_text("update\n")
         old = self.head()
         commit_all(self.repo)
@@ -357,6 +357,8 @@ class BuildTest(ReleaseTestCase):
         subprocess.run(["shasum", "-a", "256", "-c", self.NAMES[1]], cwd=self.out, check=True, capture_output=True)
 
     def test_symlink_fails(self):
+        git(self.repo, "rm", "-rq", "--cached", "installer/update-factory")
+        (self.repo / "installer/update-factory").rename(self.repo / "update-factory")
         for path in (f"{SKILL}/link", f"{SKILL}/template/factory/bin/link", "installer/update-factory"):
             with self.subTest(path=path):
                 (self.repo / path).symlink_to("SKILL.md")
@@ -370,6 +372,8 @@ class BuildTest(ReleaseTestCase):
         self.assert_refused("120000")
 
     def test_submodule_fails(self):
+        git(self.repo, "rm", "-rq", "--cached", "installer/update-factory")
+        git(self.repo, "commit", "-qm", "no update-factory")
         for path in (f"{SKILL}/sub", "installer/update-factory"):
             with self.subTest(path=path):
                 git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{self.head()},{path}")
