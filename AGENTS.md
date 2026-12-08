@@ -50,7 +50,7 @@ then run:
     python3 -m unittest discover -q -s installer/release/tests
 
 Commit the updated `installer/install-factory/shipped-hashes.json` with the change. The
-installer tests take about 8 minutes (7m42s measured; `test_update.py` is 5 of them). Run the generator
+installer tests take about 9 minutes (8m42s measured; `test_update.py` is 6 of them). Run the generator
 again after merging the base branch. New install tests use the stubbed-verify helpers; the real `verify()`
 is limited to two tests in `test_install_factory.py` and `test_manifest.py`, enforced by a test there.
 
