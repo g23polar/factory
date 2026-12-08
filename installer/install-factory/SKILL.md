@@ -40,7 +40,9 @@ Act on the warnings before asking anything else:
 - **No `origin` remote:** the factory needs GitHub. Ask whether to continue with
   `--no-labels`. PRs and labels won't work until a remote exists.
 - **`gh` not authenticated:** tell the user to run `gh auth login` themselves.
-- **`existing_factory: true`:** ask whether to re-apply with `--force`. The job
+- **`existing_factory: true`:** offer the update first (`/update-factory`, or the
+  update plan and apply below), which keeps hand edits. Offer `install --force` only as
+  the second choice: it rewrites `config.json` and `checks.sh` from the answers. The job
   state in `factory/jobs/` is kept either way.
 - **Orca not installed or not running** (`orca` in the JSON): the factory can't
   dispatch agents without it. Tell the user; installing is fine, running isn't.
@@ -144,15 +146,14 @@ authorise nothing, since an agent or a commit can change either.
 `shipped-hashes.json` lists every hash the installer has ever shipped, so an unedited file from
 an older install can be recognised.
 
-### Update plan (read-only)
+### Update: plan, apply and rollback
 
 ```bash
 python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo>
 ```
 
 It prints, as JSON, what updating the installed factory to this release would change, and writes
-nothing. **Apply is not available yet**: `install --force` is still the only way to write an
-update, and it discards hand edits to `config.json` and `checks.sh`.
+nothing.
 
 - `files`: each shipped file with its `class` and `reason`. The class comes from the file's content
   and `shipped-hashes.json`, never from a record:
@@ -173,10 +174,60 @@ update, and it discards hand edits to `config.json` and `checks.sh`.
   `needs_project_line` is true when none was found.
 - `blocked_by`: why the update can't be applied now, each with a `code`, `path` and `message`:
   `not-git-root`, `linked-worktree`, `no-factory`, `bad-path` (a symlink, or not a regular file),
-  `bad-json`, `bad-version`, `newer-version`, `job-running`, `bad-job`, `agents-section`.
+  `bad-json`, `bad-version`, `newer-version`, `job-running`, `bad-job`, `agents-section`,
+  `interrupted-apply` (an apply was killed: run `--rollback`). Apply also refuses with `job-locked`
+  when a `factory/bin/job` process holds a job's lock.
 - `plan_id`: a hash of the release and of every file an update could touch; `null` when blocked.
 
 The exit code is 0 whenever a plan is printed, blocked or not.
+
+Show the user the plan, then ask about each `edited` file, one at a time: keep it, or replace it
+with the release's content (the `diff` shows the difference). Write the answers to the scratchpad
+and apply them:
+
+```json
+{
+  "plan_id": "<plan_id from the plan>",
+  "files": {"factory/bin/job": "keep", "AGENTS.md#software-factory": "replace"},
+  "project_line": "One sentence on what the project is for."
+}
+```
+
+```bash
+python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo> --apply <scratchpad>/answers.json
+```
+
+- `files` needs exactly one answer, `keep` or `replace`, for every `edited` path, and nothing else.
+  The AGENTS.md section's key is `AGENTS.md#software-factory`.
+- `project_line` is required when `intake.md` is written (`new`, `replace`, or `edited` answered
+  `replace`). Show the user the line the plan found and confirm it: nothing is carried forward
+  unconfirmed. Otherwise it is checked and ignored.
+- Apply makes the plan again and refuses when its `plan_id` differs, so make the plan just before.
+  `new` and `replace` files are written, `removed` ones deleted, `edited` ones follow their answer,
+  `retained` and `same` ones are left alone. Only the missing config defaults, deny rules and
+  `.gitignore` lines are added. `checks.sh`, `factory/jobs/`, hooks and the rtk settings are kept.
+- It takes the job locks without waiting, backs up every file it changes to
+  `.claude/factory-backups/<UTC stamp>/` (kept, never deleted), writes, releases the locks and runs
+  the verification (10-minute limit). A failure, a signal or a failed check restores every file.
+- With nothing to change it writes nothing, not even a backup.
+
+Exit codes: 0 applied (or nothing to change); 2 refused, nothing written, each reason on stderr as
+`code path: message`; 1 failed and rolled back; 3 rolled back, but a file that something else
+changed in the meantime was left alone and is listed (look at it by hand).
+
+On success, tell the user that nothing was committed, give them the `git_add` line, and read out
+`push_note`: new job worktrees come from `origin/<base>`, so the update must be committed and pushed
+before the next job.
+
+If an apply was killed (the plan shows `interrupted-apply`), restore it with:
+
+```bash
+python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo> --rollback
+```
+
+It checks the backup against its hashes and against the paths an update may touch, takes the job
+locks, refuses while a job runs, and restores. It has the same exit codes, and prints
+`nothing to roll back` (exit 0) when there is nothing to do.
 
 ## 4. Report
 
@@ -207,8 +258,7 @@ The exit code is 0 whenever a plan is printed, blocked or not.
 - **Verification runs the policy tests and `job summary` only.** It does not run
   the project's checks. Run `bash factory/checks.sh` yourself to confirm them.
 - **`--force` rewrites `config.json` and `checks.sh` from your answers.** Hand edits
-  to either are lost. Keep a copy first, or edit after the install. The update plan can't be
-  applied yet.
+  to either are lost. Use the update instead; `install` without `--force` says so.
 - **Prices in `config.json` are a dated copy** (2026-11-24). They drift from current pricing.
 - **Deny rules are a guard, not a sandbox.** They match command text, so
   `bash -c 'rm …'` or `/bin/rm` can slip past them. Intake, the agent that reads

@@ -662,7 +662,20 @@ def advance(job, stage):
 
     if stage == "needs-human":
         body = f"### Factory: needs a human\n\n{(d / 'decision.md').read_text().split(chr(10), 1)[1].strip()}"
-        if job["pr"]:
+        draft = None
+        if not job["pr"]:
+            # A builder blocked in round 1 may already have opened its draft PR
+            # without the job recording it: find it so it gets the label too.
+            # It stays a draft: the work in it isn't finished. Best effort: a
+            # failed lookup must not stop the job from reaching needs-human.
+            try:
+                prs = gh_json("pr", "list", "--head", job["branch"], "--state", "open", "--json", "number,url")
+            except Refused:
+                prs = None
+            if isinstance(prs, list) and len(prs) == 1:
+                draft = prs[0]["number"]
+                job["pr"], job["pr_url"] = draft, prs[0]["url"]
+        if job["pr"] and job["pr"] != draft:
             if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
                 gh("pr", "ready", str(job["pr"]))
             comment("pr", job["pr"], body)
@@ -673,6 +686,8 @@ def advance(job, stage):
         assign("issue", job["issue"], operator())
         if job["pr"]:
             label("pr", job["pr"], add=LABELS["needs_human"])
+            if job["pr"] == draft:
+                assign("pr", job["pr"], operator())
 
     if stage in TERMINAL and Path(job["worktree"]).exists():
         if not orca("terminal", "close", "--worktree", f"path:{job['worktree']}", "--all"):

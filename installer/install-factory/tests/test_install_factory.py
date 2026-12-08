@@ -116,7 +116,7 @@ class DetectTest(unittest.TestCase):
         repo = make_repo({"factory/config.json": "{}"})
         info = self.detect(repo)
         self.assertTrue(info["existing_factory"])
-        self.assertTrue(any("--force" in w for w in info["warnings"]))
+        self.assertTrue(any("--force" in w and "/update-factory" in w for w in info["warnings"]))
 
 
 class InstallValidationTest(unittest.TestCase):
@@ -300,7 +300,10 @@ class InstallTest(unittest.TestCase):
     def test_refuses_existing_factory_without_force(self):
         repo = make_repo()
         install(repo)
-        install(repo, expect_ok=False)
+        res = install(repo, expect_ok=False)
+        self.assertIn("/update-factory", res.stderr)
+        self.assertIn("install_factory.py update <repo>", res.stderr)
+        self.assertIn("--force rewrites config.json and checks.sh", res.stderr)
 
     def test_force_rewrites_but_keeps_jobs(self):
         repo = make_repo()
@@ -309,7 +312,9 @@ class InstallTest(unittest.TestCase):
         job_file = repo / "factory/jobs/001-x/intake.md"
         job_file.parent.mkdir(parents=True)
         job_file.write_text("keep me\n")
-        install(repo, GOOD_ANSWERS, "--force")
+        res = install(repo, GOOD_ANSWERS, "--force")
+        self.assertIn("warning: factory/ already exists", res.stderr)
+        self.assertIn("/update-factory", res.stderr)
         self.assertEqual(job_file.read_text(), "keep me\n")
         self.assertTrue((repo / "factory/bin/job").exists())
 

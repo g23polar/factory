@@ -59,6 +59,49 @@ class PrLabelTest(unittest.TestCase):
         self.mod.advance(self.job("build", pr=None), "needs-human")
         self.assertEqual(self.labels, [("issue", 12, self.need, None)])
 
+    def blocked_with_draft(self, prs):
+        self.escalated()
+        (self.d / "build.md").write_text("STATUS: BLOCKED\n")
+        self.calls = []
+
+        def gh_json(*a):
+            self.calls.append(a)
+            return prs if a[:2] == ("pr", "list") else {"isDraft": True}
+        self.mod.gh_json = gh_json
+        self.readied = []
+        self.mod.gh = lambda *a: self.readied.append(a) if a[:2] == ("pr", "ready") else None
+        job = self.job("build", pr=None)
+        return self.mod.advance(job, "needs-human")
+
+    def test_blocked_build_labels_its_unrecorded_draft_pr(self):
+        job = self.blocked_with_draft([{"number": 41, "url": "https://x/41"}])
+        self.assertIn(("issue", 12, self.need, None), self.labels)
+        self.assertIn(("pr", 41, self.need, None), self.labels)
+        self.assertEqual((job["pr"], job["pr_url"]), (41, "https://x/41"))
+        self.assertEqual(self.calls[0][:4], ("pr", "list", "--head", "factory/004-x"))
+
+    def test_blocked_build_leaves_the_draft_a_draft(self):
+        self.blocked_with_draft([{"number": 41, "url": "https://x/41"}])
+        self.assertEqual(self.readied, [])
+
+    def test_blocked_build_with_no_or_ambiguous_pr_labels_only_the_issue(self):
+        for prs in ([], [{"number": 41, "url": "a"}, {"number": 42, "url": "b"}]):
+            self.labels.clear()
+            job = self.blocked_with_draft(prs)
+            self.assertEqual(self.labels, [("issue", 12, self.need, None)])
+            self.assertIsNone(job["pr"])
+
+    def test_blocked_build_still_escalates_when_the_pr_lookup_fails(self):
+        self.escalated()
+        (self.d / "build.md").write_text("STATUS: BLOCKED\n")
+
+        def gh_json(*a):
+            raise self.mod.Refused("no git remotes found")
+        self.mod.gh_json = gh_json
+        job = self.mod.advance(self.job("build", pr=None), "needs-human")
+        self.assertEqual(job["stage"], "needs-human")
+        self.assertEqual(self.labels, [("issue", 12, self.need, None)])
+
     def test_feedback_removes_label_from_issue_and_pr(self):
         self.escalated()
         old = time.time() - 60
