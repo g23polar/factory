@@ -19,3 +19,4 @@ Newest first. Each version has one section under a line that is exactly `## X.Y.
 - It records the installer version, the source commit and the hash of each installed file in `factory/install.json` and `.claude/factory-install.json`.
 - `shipped-hashes.json` lists the hash of every version of every shipped file.
 - Optional rtk: agent shell output can be compressed through `factory/bin/rtk-hook`, off by default.
+- `installer/update-factory/scripts/fetch_release.py` downloads the newest release of `g23polar/factory` with `gh`, checks its checksum, its build attestation against the tag's commit and every archive member, extracts it and checks its `VERSION` and `COMMIT` against the tag.
