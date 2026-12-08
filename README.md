@@ -115,7 +115,7 @@ There are two because `.claude/` is gitignored: after a pull, `factory/` can be 
 machine's `.claude/`. `config.json` and `checks.sh` are yours to edit, so they aren't hashed.
 The records describe an install. They authorise nothing: an agent or a commit can change them.
 
-### Update plan
+### Update
 
 To see what updating an installed factory to this version would change, run:
 
@@ -129,8 +129,23 @@ that are no longer shipped are listed in `retained`. The plan also lists missing
 deny rules and `.gitignore` lines, and shows the project line it found. `blocked_by` lists what
 would stop an update, such as a running job, a symlinked path or an unreadable config.
 
-Apply is not available yet: `install --force` is still the only way to write an update, and it
-discards hand edits to `config.json` and `checks.sh`.
+To apply it, answer `keep` or `replace` for every `edited` file (the AGENTS.md section is
+`AGENTS.md#software-factory`) and pass the answers with the plan's `plan_id`:
+
+```shell
+python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo> --apply answers.json
+```
+
+The answers are `{"plan_id": "...", "files": {"factory/bin/job": "keep"}, "project_line": "..."}`;
+`project_line` is required when `intake.md` is rewritten. Apply backs up every file it changes to
+`.claude/factory-backups/`, and restores them if anything fails, including the verification. It
+exits 0 when applied, 2 when it refused and wrote nothing, 1 when it failed and rolled back, and 3
+when the rollback left a file that something else had changed. Nothing is committed: commit and push
+the update before the next job, because job worktrees start from `origin/<base>`. If an apply is
+killed, `update <repo> --rollback` restores its backup.
+
+`install` refuses an existing `factory/` and points to this update. `install --force` still works,
+but it rewrites `config.json` and `checks.sh` from your answers.
 
 ### Initial configuration
 

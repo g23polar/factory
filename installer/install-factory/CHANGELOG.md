@@ -19,3 +19,6 @@ Newest first. Each version has one section under a line that is exactly `## X.Y.
 - It records the installer version, the source commit and the hash of each installed file in `factory/install.json` and `.claude/factory-install.json`.
 - `shipped-hashes.json` lists the hash of every version of every shipped file.
 - Optional rtk: agent shell output can be compressed through `factory/bin/rtk-hook`, off by default.
+- `install_factory.py update <repo> --apply <answers.json>` applies the update plan with an answer for every edited file. It keeps `config.json`, `checks.sh`, job state, deny rules, hooks and the project line, backs up every file it changes to `.claude/factory-backups/`, and rolls back after a failure, a signal or a failed verification.
+- `install_factory.py update <repo> --rollback` restores an apply that was killed, from its backup.
+- `install` on an existing factory points to `/update-factory` and the update command. With `--force` it still rewrites the factory and warns that `config.json` and `checks.sh` are rewritten.
