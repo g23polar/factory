@@ -29,6 +29,10 @@ from unittest import mock
 SKILL = Path(__file__).resolve().parents[1]
 INSTALLER = SKILL / "scripts" / "install_factory.py"
 OLD_COMMIT = "86f7e37"
+VERSION = (SKILL / "VERSION").read_text().strip()
+MAJOR, MINOR, PATCH = map(int, VERSION.split("."))
+NEXT_PATCH = f"{MAJOR}.{MINOR}.{PATCH + 1}"  # releases newer than this one
+NEXT_MINOR = f"{MAJOR}.{MINOR + 1}.0"
 INTAKE = ".claude/agents/intake.md"
 JOB = "factory/bin/job"
 SECTION = "AGENTS.md#software-factory"
@@ -149,7 +153,7 @@ def make_plan(repo, mod=MOD):
     return plan
 
 
-def newer(version="3.1.0", files=None, code=(), list_templates=True):
+def newer(version=NEXT_MINOR, files=None, code=(), list_templates=True):
     """A newer release: a copy of the skill with template files replaced (None deletes) and code edits,
     whose shipped-hashes.json lists its templates as a real release's does."""
     skill = copy_skill(scratch() / "install-factory")
@@ -251,14 +255,14 @@ class ClassesTest(unittest.TestCase):
         self.assertEqual(list(classes(plan)), sorted(MOD.shipped_files("x")))
         self.assertEqual(plan["blocked_by"], [])
         self.assertRegex(plan["plan_id"], r"\A[0-9a-f]{64}\Z")
-        self.assertEqual(plan["installed"]["committed"]["version"], "3.0.0")
-        self.assertEqual(plan["release"]["version"], "3.0.0")
+        self.assertEqual(plan["installed"]["committed"]["version"], VERSION)
+        self.assertEqual(plan["release"]["version"], VERSION)
         self.assertEqual((plan["retained"], plan["migrations"]), ([], []))
         self.assertTrue(all("diff" not in f for f in plan["files"]))
 
     def test_same_version_still_compares_by_content(self):
         repo = installed_repo()
-        mod = newer("3.0.0", {"factory/bin/job": template("factory/bin/job") + b"# more\n"})
+        mod = newer(VERSION, {"factory/bin/job": template("factory/bin/job") + b"# more\n"})
         self.assertEqual(classes(make_plan(repo, mod))[JOB], "replace")
 
     def test_new(self):
@@ -449,13 +453,13 @@ class PlanIdTest(unittest.TestCase):
     def test_the_release_changes_it(self):
         repo = installed_repo()
         ids = [make_plan(repo, mod)["plan_id"] for mod in (
-            MOD, newer("3.0.1", list_templates=False),
-            newer("3.0.0", code=[("# Job stages", "# The job stages")], list_templates=False),
-            newer("3.0.0", {"factory/bin/job": b"x\n"}, list_templates=False), newer("3.0.0"),
-            newer("3.0.0", {"AGENTS-factory-section.md": template("AGENTS-factory-section.md") + b"x\n"},
+            MOD, newer(NEXT_PATCH, list_templates=False),
+            newer(VERSION, code=[("# Job stages", "# The job stages")], list_templates=False),
+            newer(VERSION, {"factory/bin/job": b"x\n"}, list_templates=False), newer(VERSION),
+            newer(VERSION, {"AGENTS-factory-section.md": template("AGENTS-factory-section.md") + b"x\n"},
                   list_templates=False))]
         self.assertEqual(len(set(ids)), len(ids))
-        self.assertEqual(make_plan(repo, newer("3.0.0", list_templates=False))["plan_id"], ids[0])
+        self.assertEqual(make_plan(repo, newer(VERSION, list_templates=False))["plan_id"], ids[0])
 
 
 class JobsTest(unittest.TestCase):
@@ -699,7 +703,7 @@ class RecordsTest(unittest.TestCase):
     def test_versions(self):
         for record, side in ((COMMITTED, "committed"), (LOCAL, "local")):
             repo = installed_repo()
-            for version in ("999.0.0", "3.0.1", "3.10.0", "9" * 5000 + ".0.0"):
+            for version in ("999.0.0", NEXT_PATCH, "3.10.0", "9" * 5000 + ".0.0"):
                 edit_json(repo, record, version=version)
                 plan = make_plan(repo)
                 self.assertEqual(blocked(plan), [("newer-version", record)], version)
@@ -886,24 +890,24 @@ class ProjectLineTest(unittest.TestCase):
 
 class ChangelogTest(unittest.TestCase):
     def test_sections_newer_than_the_older_install(self):
-        mod = newer("3.1.0")
+        mod = newer(NEXT_MINOR)
         repo = installed_repo()
         changelog = mod.SKILL / "CHANGELOG.md"
         if changelog.exists():
             changelog.unlink()
         self.assertEqual(make_plan(repo, mod)["changelog"], [])
-        changelog.write_text("# Changelog\n\nIntro.\n\n## 3.1.0\n\n### Part\n- é\n\n## Notes\n\nno\n\n## 3.0.1\nfix\n"
-                             "\n## 3.0.1 \nno\n\n## 3.0.0\n\nfirst\n")
-        first = {"version": "3.1.0", "text": "### Part\n- é"}
-        second = {"version": "3.0.1", "text": "fix"}
+        changelog.write_text(f"# Changelog\n\nIntro.\n\n## {NEXT_MINOR}\n\n### Part\n- é\n\n## Notes\n\nno\n\n"
+                             f"## {NEXT_PATCH}\nfix\n\n## {NEXT_PATCH} \nno\n\n## {VERSION}\n\nfirst\n")
+        first = {"version": NEXT_MINOR, "text": "### Part\n- é"}
+        second = {"version": NEXT_PATCH, "text": "fix"}
         self.assertEqual(make_plan(repo, mod)["changelog"], [first, second])
-        edit_json(repo, LOCAL, version="3.0.1")
+        edit_json(repo, LOCAL, version=NEXT_PATCH)
         self.assertEqual(make_plan(repo, mod)["changelog"], [first, second])
-        edit_json(repo, COMMITTED, version="3.0.1")
+        edit_json(repo, COMMITTED, version=NEXT_PATCH)
         self.assertEqual(make_plan(repo, mod)["changelog"], [first])
         (repo / LOCAL).unlink()
         (repo / COMMITTED).write_text('{"source": "x"}')
-        third = {"version": "3.0.0", "text": "first"}
+        third = {"version": VERSION, "text": "first"}
         self.assertEqual(make_plan(repo, mod)["changelog"], [first, second, third])
 
 
@@ -1137,7 +1141,7 @@ class ApplyOldInstallTest(unittest.TestCase):
         plan = make_plan(repo)
         self.assertEqual(set(classes(plan).values()), {"same"})
         self.assertEqual(plan["agents_section"]["class"], "same")
-        self.assertEqual(plan["installed"]["committed"]["version"], "3.0.0")
+        self.assertEqual(plan["installed"]["committed"]["version"], VERSION)
 
 
 class ApplyClassesTest(unittest.TestCase):
@@ -1227,7 +1231,7 @@ class ApplyClassesTest(unittest.TestCase):
             value = json.loads((repo / record).read_text())
             self.assertEqual(value["edited"], [path])
             self.assertEqual(value["files"][path], MOD.sha256(b"ours\n"))
-            self.assertEqual(value["version"], "3.1.0")
+            self.assertEqual(value["version"], NEXT_MINOR)
         plan = make_plan(repo, mod)
         self.assertEqual(edited_paths(plan), {JOB, ".claude/agents/builder.md"})
         self.assertEqual(entry(plan, JOB)["reason"], "not shipped content")
@@ -1295,7 +1299,7 @@ class ApplyPreservesTest(unittest.TestCase):
         self.assertEqual(list(local), ["format", "version", "commit", "installed_at", "updated_at", "project_line",
                                        "files", "edited"])
         self.assertRegex(committed["updated_at"], r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
-        self.assertEqual((committed["version"], committed["migrations"], committed["edited"]), ("3.1.0", [], []))
+        self.assertEqual((committed["version"], committed["migrations"], committed["edited"]), (NEXT_MINOR, [], []))
         self.assertEqual(committed["files"][JOB], MOD.sha256(b"new\n"))
         section = MOD.factory_section((repo / "AGENTS.md").read_bytes())
         self.assertEqual(committed["files"][SECTION], MOD.sha256(section))
@@ -1484,7 +1488,7 @@ class ApplyRollbackTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
         self.assertEqual((folder / ".gitignore").read_text(), "*\n")
         found = manifest(folder)
-        self.assertEqual((found["format"], found["state"], found["release"]), (1, "done", "3.1.0"))
+        self.assertEqual((found["format"], found["state"], found["release"]), (1, "done", NEXT_MINOR))
         self.assertEqual(found["created_dirs"], [".claude/skills/later"])
         self.assertEqual(list(found["paths"])[-2:], [COMMITTED, LOCAL])
         item = found["paths"][JOB]
