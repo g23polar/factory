@@ -16,8 +16,10 @@
           "max_rounds":    int,                                               # optional, default 3
           "max_risk":      "low" | "medium" | "high",                         # optional, default "low"
           "escalate_paths": [str, ...],                                       # optional, default []
-          "rtk":           bool                                               # optional, default false
+          "rtk":           bool,                                              # optional, default false
+          "local_only":    bool                                               # optional, default false
         }
+With local_only, the ignore lines and /factory/ and /AGENTS.md go to .git/info/exclude, not .gitignore.
 
 Refuses a repo that already has factory/ unless --force, which rewrites the factory
 files, config.json and checks.sh and keeps factory/jobs/ (job state). Use update instead.
@@ -108,6 +110,11 @@ LABELS = {
 }
 
 GITIGNORE_LINES = [".claude", "CLAUDE.md", "/factory/jobs/", "/.worktrees/"]
+# A local-only install keeps the whole factory out of git through the repo's own exclude file.
+EXCLUDE = ".git/info/exclude"
+EXCLUDE_LINES = GITIGNORE_LINES + ["/factory/", "/AGENTS.md"]
+FACTORY_EXCLUDES = {"/factory/", "/factory", "factory/", "factory"}
+MODES = ("committed", "local-only")
 
 CONFIG = "factory/config.json"
 SETTINGS = ".claude/settings.local.json"
@@ -517,6 +524,8 @@ def validate_answers(answers):
         die("answers.max_risk must be low, medium or high")
     if not isinstance(answers.get("rtk", False), bool):
         die("answers.rtk must be true or false")
+    if not isinstance(answers.get("local_only", False), bool):
+        die("answers.local_only must be true or false")
 
 
 def checks_sh(checks, base_branch):
@@ -673,19 +682,24 @@ def wire_rtk(repo, answer):
     return "wired", rtk, added
 
 
-def missing_gitignore(text):
+def missing_gitignore(text, lines=GITIGNORE_LINES):
     present = {line.strip() for line in text.splitlines()}
-    return [line for line in GITIGNORE_LINES if line not in present]
+    return [line for line in lines if line not in present]
 
 
-def ensure_gitignore(repo):
-    path = repo / ".gitignore"
+def ensure_ignore_lines(path, lines):
+    """Append the lines missing from an ignore file, creating it and its directory; returns those added."""
     text = path.read_text() if path.exists() else ""
-    missing = missing_gitignore(text)
+    missing = missing_gitignore(text, lines)
     if missing:
+        path.parent.mkdir(parents=True, exist_ok=True)
         sep = "" if not text or text.endswith("\n") else "\n"
         path.write_text(text + sep + "\n".join(missing) + "\n")
     return missing
+
+
+def is_tracked(repo, path):
+    return run(["git", "ls-files", "--error-unmatch", "--", path], repo).returncode == 0
 
 
 def ensure_agent_log(repo, stamp, version, commit, summary):
@@ -757,6 +771,10 @@ def cmd_install(args):
         die(f"{repo} is not a git repository root (run `git init` there first)")
     answers = json.loads(Path(args.answers).read_text())
     validate_answers(answers)
+    local_only = answers.get("local_only", False)
+    if local_only and (os.path.islink(repo / ".git") or not os.path.isdir(repo / ".git")):
+        die(f"{repo}/.git is not a directory: a local-only install writes {EXCLUDE}, so run it on a main "
+            "checkout, not a submodule or a linked worktree")
     if (repo / "factory").exists():
         if not args.force:
             die(f"factory/ already exists: {UPDATE_POINTER} (factory/jobs/ is kept)")
@@ -778,13 +796,17 @@ def cmd_install(args):
     rtk_status, rtk, rtk_deny_added = wire_rtk(repo, answers.get("rtk", False))
     deny_added += rtk_deny_added
     agents_md = ensure_agents_section(repo)
-    added_ignores = ensure_gitignore(repo)
+    if local_only:
+        added_ignores = ensure_ignore_lines(repo / EXCLUDE, EXCLUDE_LINES)
+    else:
+        added_ignores = ensure_ignore_lines(repo / ".gitignore", GITIGNORE_LINES)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
     committed, edited, local = record_hashes(repo, shipped, agents_md, known)
     meta = {"format": RECORD_FORMAT, "version": version, "commit": commit, "installed_at": stamp}
     install_meta = {**meta, "rtk": rtk_status}
     if rtk_status == "wired":
         install_meta.update(rtk_path=rtk[0], rtk_version=rtk[1])
+    install_meta["mode"] = "local-only" if local_only else "committed"
     write_json(repo / "factory" / "install.json", {**install_meta, "files": committed, "edited": edited})
     write_json(repo / ".claude" / "factory-install.json",
                {**meta, "project_line": answers["project_line"].strip(), "files": local, "edited": []})
@@ -807,13 +829,20 @@ def cmd_install(args):
         "written": written,
         "deny_rules_added": deny_added,
         "AGENTS.md": agents_md,
-        "gitignore_added": added_ignores,
+        "mode": install_meta["mode"],
         "jobs_kept": keep_jobs,
         "labels": labels,
         "verify": checks_result,
         "base_branch": base,
-        "uncommitted_next_step": "git add factory AGENTS.md .gitignore && git commit -m 'Add software factory'",
     }
+    if local_only:
+        result["exclude_added"] = added_ignores
+        if is_tracked(repo, "AGENTS.md"):
+            result["warnings"] = ["AGENTS.md is tracked by git, so its exclude line does not hide it: "
+                                  "the factory section shows in git status."]
+    else:
+        result["gitignore_added"] = added_ignores
+        result["uncommitted_next_step"] = "git add factory AGENTS.md .gitignore && git commit -m 'Add software factory'"
     if rtk_status in ("wired", "already-global"):
         result["rtk"] = rtk_status
     print(json.dumps(result, indent=2))
@@ -1020,6 +1049,7 @@ def check_record(record):
     require_type("project_line", isinstance(record.get("project_line", ""), str))
     require_type("commit", commit is None or isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit))
     require_type("migrations", isinstance(migrations, list) and all(type(n) is int for n in migrations))
+    require_type("mode", record.get("mode", "committed") in MODES)
 
 
 def installed_release(files, path, record, release):
@@ -1189,7 +1219,7 @@ def missing_config(config, default):
 
 def update_paths(release):
     """Every path an update may write or delete. None comes from a record, the answers or a manifest."""
-    return {*release.files, *release.known, "AGENTS.md", ".gitignore", CONFIG, SETTINGS, COMMITTED_RECORD,
+    return {*release.files, *release.known, "AGENTS.md", ".gitignore", EXCLUDE, CONFIG, SETTINGS, COMMITTED_RECORD,
             LOCAL_RECORD, *(path for migration in MIGRATIONS for path in migration.files)} - {AGENTS_SECTION}
 
 
@@ -1245,13 +1275,37 @@ def repo_refusal(repo):
     return None
 
 
+def git_dir_problem(repo):
+    """Why <repo>/.git can't hold the exclude file (a symlink, or a gitdir file), else None."""
+    try:
+        mode = os.lstat(repo / ".git").st_mode
+    except OSError as e:
+        return f"cannot be read: {e.strerror}"
+    if stat.S_ISLNK(mode):
+        return "is a symlink"
+    return None if stat.S_ISDIR(mode) else "is not a directory"
+
+
+def resolve_mode(repo, committed, exclude):
+    """(mode, source): the recorded mode, else local-only when nothing under factory/ is tracked and the
+    exclude file ignores factory/, else committed."""
+    if committed is not None and "mode" in committed:
+        return committed["mode"], "record"
+    tracked = run(["git", "-c", "core.fsmonitor=", "ls-files", "--", "factory"], repo)
+    lines = {line.strip() for line in exclude.data.decode("utf-8", "replace").splitlines()} if exclude else set()
+    if tracked.returncode == 0 and not tracked.stdout and lines & FACTORY_EXCLUDES:
+        return "local-only", "detected"
+    return "committed", "detected"
+
+
 def update_plan(repo, release, found=None):
     """The plan JSON. found, when given, receives what apply needs: the states and JSON values read."""
     files = RepoFiles(repo)
     nothing = {"version": None, "commit": None}
     plan = {"plan_id": None, "installed": {"committed": nothing, "local": nothing},
-            "release": {"version": release.version, "commit": release.commit}, "changelog": [], "files": [],
-            "config": None, "deny_rules": [], "gitignore": [], "agents_section": None, "migrations": [],
+            "release": {"version": release.version, "commit": release.commit}, "mode": None, "mode_source": None,
+            "changelog": [], "files": [], "config": None, "deny_rules": [], "gitignore": [], "exclude": [],
+            "agents_section": None, "migrations": [],
             "project_line": {"line": None, "source": None}, "needs_project_line": True, "retained": [],
             "blocked_by": files.blocked}
     refusal = repo_refusal(repo)
@@ -1260,13 +1314,15 @@ def update_plan(repo, release, found=None):
         plan["changelog"] = changelog_sections(plan["installed"])
         return plan
 
-    # Everything an update could touch. Refused paths are left out of states.
+    # Everything an update could touch. Refused paths are left out of states. Without a .git directory the
+    # exclude file is not read: only a local-only install needs it, and that is blocked below.
+    git_dir = git_dir_problem(repo)
     json_checks = {CONFIG: check_config, SETTINGS: check_settings,
                    COMMITTED_RECORD: check_record, LOCAL_RECORD: check_record}
     states = {}
-    for path in sorted(update_paths(release)):
+    for path in sorted(update_paths(release) - ({EXCLUDE} if git_dir else set())):
         try:
-            states[path] = files.read(path, whole=path in json_checks or path in ("AGENTS.md", ".gitignore"),
+            states[path] = files.read(path, whole=path in json_checks or path in ("AGENTS.md", ".gitignore", EXCLUDE),
                                       unreadable="bad-json" if path in json_checks else "bad-path")
         except Refused:
             pass
@@ -1285,6 +1341,10 @@ def update_plan(repo, release, found=None):
     plan["installed"] = {"committed": installed_release(files, COMMITTED_RECORD, committed, release),
                          "local": installed_release(files, LOCAL_RECORD, local, release)}
     plan["changelog"] = changelog_sections(plan["installed"])
+    mode, plan["mode_source"] = resolve_mode(repo, committed, states.get(EXCLUDE))
+    plan["mode"] = mode
+    if mode == "local-only" and git_dir:
+        files.block("bad-path", ".git", f"{git_dir}: a local-only install needs a .git directory")
 
     match = match_intake(states.get(INTAKE), release)
     line, source = find_project_line(match, local)
@@ -1301,16 +1361,20 @@ def update_plan(repo, release, found=None):
         if settings is not None:
             rtk = (committed or {}).get("rtk") in ("wired", "already-global")
             plan["deny_rules"] = missing_deny_rules(settings, DENY_RULES + (RTK_DENY_RULES if rtk else []))
-    if ".gitignore" in states:
-        ignore = states[".gitignore"]
-        plan["gitignore"] = missing_gitignore(ignore.data.decode("utf-8", "replace") if ignore else "")
+    if mode == "local-only":
+        path, key, lines = EXCLUDE, "exclude", EXCLUDE_LINES
+    else:
+        path, key, lines = ".gitignore", "gitignore", GITIGNORE_LINES
+    if path in states:
+        ignore = states[path]
+        plan[key] = missing_gitignore(ignore.data.decode("utf-8", "replace") if ignore else "", lines)
     applied = (committed or {}).get("migrations", [])
     plan["migrations"] = [{"number": m.number, "description": m.description, "files": list(m.files)}
                           for m in MIGRATIONS if m.number not in applied]
 
     if not files.blocked:
-        plan["plan_id"] = canonical_digest([release.digest, {path: state and [state.mode, state.digest]
-                                                             for path, state in states.items()}])
+        plan["plan_id"] = canonical_digest([release.digest, mode, {path: state and [state.mode, state.digest]
+                                                                   for path, state in states.items()}])
     if found is not None:
         found.update(states=states, values=values)
     return plan
@@ -1588,12 +1652,12 @@ def plan_changes(repo, release, plan, found, answers, updated_at):
         settings, state = values.get(SETTINGS) or {}, states[SETTINGS]
         settings.setdefault("permissions", {}).setdefault("deny", []).extend(plan["deny_rules"])
         target[SETTINGS] = Change(json_text(settings).encode(), state.mode if state else 0o644)
-    if plan["gitignore"]:
-        state = states[".gitignore"]
-        data = state.data if state else b""
-        sep = b"" if not data or data.endswith(b"\n") else b"\n"
-        target[".gitignore"] = Change(data + sep + "\n".join(plan["gitignore"]).encode() + b"\n",
-                                      state.mode if state else 0o644)
+    for path, lines in ((".gitignore", plan["gitignore"]), (EXCLUDE, plan["exclude"])):
+        if lines:
+            state = states[path]
+            data = state.data if state else b""
+            sep = b"" if not data or data.endswith(b"\n") else b"\n"
+            target[path] = Change(data + sep + "\n".join(lines).encode() + b"\n", state.mode if state else 0o644)
     migrations = run_migrations(repo, plan, target, states)
 
     changes = {}
@@ -1623,6 +1687,8 @@ def plan_changes(repo, release, plan, found, answers, updated_at):
         value = {"format": RECORD_FORMAT, "version": release.version, "commit": release.commit}
         carried = ("installed_at", "rtk", "rtk_path", "rtk_version") if scope == "committed" else ("installed_at",)
         value.update((key, old[key]) for key in carried if key in old)
+        if scope == "committed":
+            value["mode"] = plan["mode"]
         if updated is not None:
             value["updated_at"] = updated
         if scope == "local" and line is not None:
@@ -1851,15 +1917,17 @@ def apply_update(repo, release, answers_path):
         raise Refusal([(item["code"], item["path"], item["message"]) for item in plan["blocked_by"]])
     answers = read_answers(answers_path)
     work = plan_changes(repo, release, plan, found, answers, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
-    committed = [path for path in work.changes if not path.startswith(".claude/")]
+    local_only = plan["mode"] == "local-only"
+    committed = [path for path in work.changes if not path.startswith((".claude/", ".git/"))]
     result = {
-        "repo": str(repo), "backup": None, "files": work.actions, "agents_section": work.agents_section,
-        "config": plan["config"], "deny_rules": plan["deny_rules"], "gitignore": plan["gitignore"],
-        "migrations": work.migrations, "verify": None,
+        "repo": str(repo), "backup": None, "mode": plan["mode"], "files": work.actions,
+        "agents_section": work.agents_section, "config": plan["config"], "deny_rules": plan["deny_rules"],
+        "gitignore": plan["gitignore"], "exclude": plan["exclude"], "migrations": work.migrations, "verify": None,
         "uncommitted": "Nothing was committed: review the changes with git status and git diff.",
-        "git_add": "git add -- " + " ".join(shlex.quote(path) for path in committed) if committed else None,
-        "push_note": f"New job worktrees come from origin/{work.base}: commit and push this update "
-                     "before the next job starts.",
+        "git_add": "git add -- " + " ".join(shlex.quote(path) for path in committed)
+        if committed and not local_only else None,
+        "push_note": None if local_only else f"New job worktrees come from origin/{work.base}: commit and push "
+                                             "this update before the next job starts.",
     }
     if not work.changes:
         print(json.dumps(result, indent=2))

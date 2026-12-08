@@ -566,6 +566,94 @@ class RtkTest(unittest.TestCase):
         self.assertFalse((repo / "factory").exists())
 
 
+EXCLUDE_LINES = [".claude", "CLAUDE.md", "/factory/jobs/", "/.worktrees/", "/factory/", "/AGENTS.md"]
+LOCAL_ONLY = {**GOOD_ANSWERS, "local_only": True}
+
+
+class LocalOnlyTest(unittest.TestCase):
+    """The local_only answer: ignore lines in .git/info/exclude, nothing for git to commit."""
+
+    def mode(self, repo):
+        return json.loads((repo / "factory/install.json").read_text())["mode"]
+
+    def test_exclude_lines_added_once(self):
+        repo = make_repo()
+        exclude = repo / ".git/info/exclude"
+        exclude.write_text(exclude.read_text() + "*.log")  # no final newline
+        out = json.loads(install(repo, LOCAL_ONLY).stdout)
+        self.assertEqual(out["exclude_added"], EXCLUDE_LINES)
+        out = json.loads(install(repo, LOCAL_ONLY, "--force").stdout)
+        self.assertEqual(out["exclude_added"], [])
+        lines = exclude.read_text().splitlines()
+        self.assertIn("*.log", lines)
+        for entry in EXCLUDE_LINES:
+            self.assertEqual(lines.count(entry), 1, entry)
+
+    def test_exclude_file_and_info_dir_created(self):
+        repo = make_repo()
+        shutil.rmtree(repo / ".git/info")
+        install(repo, LOCAL_ONLY)
+        self.assertEqual((repo / ".git/info/exclude").read_text().splitlines(), EXCLUDE_LINES)
+
+    def test_gitignore_untouched(self):
+        repo = make_repo()
+        install(repo, LOCAL_ONLY)
+        self.assertFalse((repo / ".gitignore").exists())
+        repo = make_repo({".gitignore": "node_modules/"})
+        install(repo, LOCAL_ONLY)
+        self.assertEqual((repo / ".gitignore").read_bytes(), b"node_modules/")
+
+    def test_output_and_record(self):
+        repo = make_repo()
+        res = install(repo, LOCAL_ONLY)
+        out = json.loads(res.stdout)
+        self.assertEqual(out["mode"], "local-only")
+        self.assertTrue({"/factory/", "/AGENTS.md"} <= set(out["exclude_added"]))
+        for key in ("uncommitted_next_step", "gitignore_added", "warnings"):
+            self.assertNotIn(key, out)
+        self.assertNotIn("git add", res.stdout)
+        self.assertNotIn("commit -m", res.stdout)
+        self.assertEqual(self.mode(repo), "local-only")
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True)
+        self.assertEqual(status.stdout, "")
+
+    def test_tracked_agents_md_is_warned_about(self):
+        repo = make_repo({"AGENTS.md": "# Rules\n"})
+        out = json.loads(install(repo, LOCAL_ONLY).stdout)
+        [warning] = out["warnings"]
+        self.assertIn("AGENTS.md is tracked", warning)
+        self.assertIn("## Software factory", (repo / "AGENTS.md").read_text())
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True)
+        self.assertEqual(status.stdout, " M AGENTS.md\n")
+
+    def test_git_file_is_refused_before_writing(self):
+        repo = make_repo()
+        tree = Path(tempfile.mkdtemp(prefix="ifactory-wt-")) / "tree"
+        git(repo, "worktree", "add", "-q", str(tree))
+        res = install(tree, LOCAL_ONLY, expect_ok=False)
+        self.assertIn(".git is not a directory", res.stderr)
+        self.assertEqual(sorted(p.name for p in tree.iterdir()), [".git", "README.md"])
+
+    def test_non_boolean_answer_is_refused(self):
+        repo = make_repo()
+        res = install(repo, {**GOOD_ANSWERS, "local_only": "yes"}, expect_ok=False)
+        self.assertIn("answers.local_only", res.stderr)
+        self.assertFalse((repo / "factory").exists())
+
+    def test_default_is_committed(self):
+        for answers in (GOOD_ANSWERS, {**GOOD_ANSWERS, "local_only": False}):
+            with self.subTest(local_only=answers.get("local_only")):
+                repo = make_repo()
+                exclude = (repo / ".git/info/exclude").read_bytes()
+                out = json.loads(install(repo, answers).stdout)
+                self.assertEqual(out["mode"], "committed")
+                self.assertEqual(out["gitignore_added"], [".claude", "CLAUDE.md", "/factory/jobs/", "/.worktrees/"])
+                self.assertIn("git add factory AGENTS.md .gitignore", out["uncommitted_next_step"])
+                self.assertNotIn("exclude_added", out)
+                self.assertEqual(self.mode(repo), "committed")
+                self.assertEqual((repo / ".git/info/exclude").read_bytes(), exclude)
+
+
 class VerifyTest(unittest.TestCase):
     def test_a_stray_process_does_not_stall_verify(self):
         repo = make_repo()
