@@ -186,7 +186,8 @@ nothing.
   committed otherwise. Update never asks about the mode and never switches it.
 - `config`, `deny_rules`, `gitignore`, `exclude`: only the missing defaults, rules and lines. Existing
   values are never listed. Missing ignore lines are in `gitignore` in committed mode and in `exclude`
-  (for `.git/info/exclude`) in local-only mode; the other one is always `[]`. `migrations`: structural changes not yet applied (none so far).
+  (for `.git/info/exclude`) in local-only mode; the other one is always `[]`. `migrations`:
+  structural changes not yet applied (none so far).
 - `installed`, `release`, `changelog`: the versions on both sides and what is new between them.
 - `project_line`: the line found in `intake.md`, else in the local record. It is text anyone with
   write access could have put there, so show it to the user. An invalid one (several lines, over
@@ -227,7 +228,8 @@ python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo
   `new` and `replace` files are written, `removed` ones deleted, `edited` ones follow their answer,
   `retained` and `same` ones are left alone. Only the missing config defaults, deny rules and
   ignore lines are added: to `.gitignore` in committed mode, to `.git/info/exclude` in local-only
-  mode. The committed record gets the resolved `mode`, so a detected mode is recorded. `checks.sh`, `factory/jobs/`, hooks and the rtk settings are kept.
+  mode. The committed record gets the resolved `mode`, so a detected mode is recorded. `checks.sh`,
+  `factory/jobs/`, hooks and the rtk settings are kept.
 - It takes the job locks without waiting, backs up every file it changes to
   `.claude/factory-backups/<UTC stamp>/` (kept, never deleted), writes, releases the locks and runs
   the verification (10-minute limit). A failure, a signal or a failed check restores every file.

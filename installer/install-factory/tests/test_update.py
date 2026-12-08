@@ -525,6 +525,25 @@ class ModeTest(unittest.TestCase):
         self.assertEqual(mode(plan), ("committed", "detected"))
         self.assertNotEqual(plan["plan_id"], first)
 
+    def test_a_git_file_blocks_only_local_only(self):
+        for kind in ("file", "symlink"):
+            with self.subTest(kind=kind):
+                repo, outside = installed_repo(), scratch() / "repo.git"
+                if kind == "file":
+                    git(repo, "init", "-q", f"--separate-git-dir={outside}")
+                else:
+                    os.rename(repo / ".git", outside)
+                    os.symlink(outside, repo / ".git")
+                with opened_paths() as opened:
+                    plan = make_plan(repo)
+                self.assertEqual((blocked(plan), mode(plan)), ([], ("committed", "record")))
+                self.assertFalse([p for p in opened if p.endswith("/info/exclude")])
+                drop_mode(repo)
+                self.assertEqual((blocked(make_plan(repo)), mode(make_plan(repo))), ([], ("committed", "detected")))
+                edit_json(repo, COMMITTED, mode="local-only")
+                plan = make_plan(repo)
+                self.assertEqual((blocked(plan), mode(plan)), ([("bad-path", ".git")], ("local-only", "record")))
+
     def test_a_blocked_repo_has_no_mode(self):
         self.assertEqual(mode(make_plan(make_repo())), (None, None))
 

@@ -1275,6 +1275,17 @@ def repo_refusal(repo):
     return None
 
 
+def git_dir_problem(repo):
+    """Why <repo>/.git can't hold the exclude file (a symlink, or a gitdir file), else None."""
+    try:
+        mode = os.lstat(repo / ".git").st_mode
+    except OSError as e:
+        return f"cannot be read: {e.strerror}"
+    if stat.S_ISLNK(mode):
+        return "is a symlink"
+    return None if stat.S_ISDIR(mode) else "is not a directory"
+
+
 def resolve_mode(repo, committed, exclude):
     """(mode, source): the recorded mode, else local-only when nothing under factory/ is tracked and the
     exclude file ignores factory/, else committed."""
@@ -1303,11 +1314,13 @@ def update_plan(repo, release, found=None):
         plan["changelog"] = changelog_sections(plan["installed"])
         return plan
 
-    # Everything an update could touch. Refused paths are left out of states.
+    # Everything an update could touch. Refused paths are left out of states. Without a .git directory the
+    # exclude file is not read: only a local-only install needs it, and that is blocked below.
+    git_dir = git_dir_problem(repo)
     json_checks = {CONFIG: check_config, SETTINGS: check_settings,
                    COMMITTED_RECORD: check_record, LOCAL_RECORD: check_record}
     states = {}
-    for path in sorted(update_paths(release)):
+    for path in sorted(update_paths(release) - ({EXCLUDE} if git_dir else set())):
         try:
             states[path] = files.read(path, whole=path in json_checks or path in ("AGENTS.md", ".gitignore", EXCLUDE),
                                       unreadable="bad-json" if path in json_checks else "bad-path")
@@ -1330,6 +1343,8 @@ def update_plan(repo, release, found=None):
     plan["changelog"] = changelog_sections(plan["installed"])
     mode, plan["mode_source"] = resolve_mode(repo, committed, states.get(EXCLUDE))
     plan["mode"] = mode
+    if mode == "local-only" and git_dir:
+        files.block("bad-path", ".git", f"{git_dir}: a local-only install needs a .git directory")
 
     match = match_intake(states.get(INTAKE), release)
     line, source = find_project_line(match, local)
