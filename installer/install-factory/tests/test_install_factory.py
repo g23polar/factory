@@ -29,7 +29,8 @@ GOOD_ANSWERS = {
 
 
 def git(repo, *args):
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    # No auto-maintenance: `git commit` would start a detached `git maintenance run --auto`.
+    subprocess.run(["git", "-c", "maintenance.auto=false", *args], cwd=repo, check=True, capture_output=True)
 
 
 def make_repo(files=None):

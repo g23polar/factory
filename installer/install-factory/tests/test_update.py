@@ -98,7 +98,9 @@ MOD = load()
 
 
 def git(repo, *args):
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    # No auto-maintenance: `git commit` would start a detached `git maintenance run --auto`
+    # that can write under .git while a test compares snapshots of it.
+    return subprocess.run(["git", "-c", "maintenance.auto=false", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
 
 
 def scratch():
