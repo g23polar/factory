@@ -3,6 +3,7 @@
 Run: python3 -m unittest discover -q -s ~/.claude/skills/install-factory/tests
 """
 
+import ast
 import importlib.util
 import json
 import os
@@ -46,13 +47,35 @@ def make_repo(files=None):
     return repo
 
 
-def run_installer(*args, expect_ok=True, env=None):
-    res = subprocess.run([sys.executable, str(INSTALLER), *args], capture_output=True, text=True, env=env)
+# Runs the installer CLI (argv: installer path, then its arguments) with verify() stubbed: the real one
+# runs the installed repo's whole factory/tests suite. Exit codes, stdout and stderr are the CLI's own.
+STUB_VERIFY = r"""
+import importlib.util, sys
+sys.dont_write_bytecode = True
+sys.argv = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("install_factory", sys.argv[0])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.verify = lambda repo, timeout=None: {"policy tests": "ok", "checks.sh syntax": "ok", "job summary": "ok"}
+mod.main(sys.argv[1:])
+"""
+# Calls that run the real verify(). REAL_VERIFY_LIMIT counts the test methods making them.
+REAL_VERIFY_CALLS = {"install_with_real_verify", "verify"}
+REAL_VERIFY_LIMIT = 2
+
+
+def check(res, expect_ok):
     if expect_ok is True:
         assert res.returncode == 0, res.stdout + res.stderr
     elif expect_ok is False:
         assert res.returncode != 0, res.stdout + res.stderr
     return res
+
+
+def run_installer(*args, expect_ok=True, env=None):
+    res = subprocess.run([sys.executable, "-c", STUB_VERIFY, str(INSTALLER), *args],
+                         capture_output=True, text=True, env=env)
+    return check(res, expect_ok)
 
 
 def write_answers(repo, answers):
@@ -64,6 +87,21 @@ def write_answers(repo, answers):
 def install(repo, answers=None, *extra, expect_ok=True, env=None):
     return run_installer("install", str(repo), "--answers", write_answers(repo, answers or GOOD_ANSWERS),
                          "--no-labels", *extra, expect_ok=expect_ok, env=env)
+
+
+def trim_policy_tests(repo):
+    """Cut the installed policy suite, which checks.sh runs first, to one passing test (zero tests is a failure)."""
+    for path in (repo / "factory/tests").glob("test_*.py"):
+        path.unlink()
+    (repo / "factory/tests/test_trimmed.py").write_text(
+        "import unittest\n\n\nclass TrimmedTest(unittest.TestCase):\n    def test_passes(self):\n        pass\n")
+
+
+def install_with_real_verify(repo):
+    """The CLI install with the real verify(). Slow: REAL_VERIFY_LIMIT caps the tests that use it."""
+    res = subprocess.run([sys.executable, str(INSTALLER), "install", str(repo), "--answers",
+                          write_answers(repo, GOOD_ANSWERS), "--no-labels"], capture_output=True, text=True)
+    return check(res, True)
 
 
 class DetectTest(unittest.TestCase):
@@ -149,17 +187,20 @@ class InstallValidationTest(unittest.TestCase):
 class FactoryV2Test(unittest.TestCase):
     """Install-factory 2.0: Orca workers, shared locks, deny rules."""
 
+    @classmethod
+    def setUpClass(cls):
+        cls.repo = make_repo()  # read-only: tests that change the repo make their own
+        install(cls.repo)
+
     def test_new_scripts_are_installed_executable(self):
-        repo = make_repo()
-        install(repo)
+        repo = self.repo
         for name in ("locked", "job-watch", "job-diff"):
             self.assertTrue(os.access(repo / "factory/bin" / name, os.X_OK), name)
         for name in ("test_orca_view.py", "test_orca_workers.py", "test_blockers.py", "test_job_diff.py", "test_pr_label.py"):
             self.assertTrue((repo / "factory/tests" / name).exists(), name)
 
     def test_reviewers_and_approver_read_the_diff_from_job_diff(self):
-        repo = make_repo()
-        install(repo)
+        repo = self.repo
         for name in ("reviewer-code", "reviewer-security", "reviewer-ux", "reviewer-ui", "approver"):
             text = (repo / ".claude/agents" / f"{name}.md").read_text()
             self.assertIn("factory/bin/job-diff", text, name)
@@ -171,6 +212,7 @@ class FactoryV2Test(unittest.TestCase):
             {"label": "db tests", "cmd": "test -f README.md", "limit": 900, "lock": "pg"},
             {"label": "lint", "cmd": "true", "limit": 60}]}
         install(repo, answers)
+        trim_policy_tests(repo)
         checks = (repo / "factory/checks.sh").read_text()
         self.assertIn('"$LOCKED" --max 900 pg bash -c', checks)
         self.assertIn("run_guarded 60 lint", checks)
@@ -198,29 +240,25 @@ class FactoryV2Test(unittest.TestCase):
         self.assertEqual(out2["deny_rules_added"], [])  # idempotent
 
     def test_agents_md_describes_orca_workers_and_locks(self):
-        repo = make_repo()
-        install(repo)
+        repo = self.repo
         text = (repo / "AGENTS.md").read_text()
         self.assertIn("factory/bin/job spawn", text)
         self.assertIn("factory/bin/locked", text)
 
     def test_skill_and_agents_md_document_hack(self):
-        repo = make_repo()
-        install(repo)
+        repo = self.repo
         self.assertIn("/factory hack", (repo / ".claude/skills/factory/SKILL.md").read_text())
         self.assertIn("/factory hack", (repo / "AGENTS.md").read_text())
 
     def test_skill_documents_background_waiter(self):
-        repo = make_repo()
-        install(repo)
+        repo = self.repo
         skill = (repo / ".claude/skills/factory/SKILL.md").read_text()
         for text in ("orca orchestration check --run <run> --wait --timeout-ms 3600000 --json",
                      "run_in_background", "orca orchestration run-current --json", "timedOut"):
             self.assertIn(text, skill)
 
     def test_skill_documents_blocked_issues(self):
-        repo = make_repo()
-        install(repo)
+        repo = self.repo
         skill = (repo / ".claude/skills/factory/SKILL.md").read_text()
         self.assertIn("`blocked`", skill)
         self.assertIn("blocked", (repo / ".claude/skills/catchup/SKILL.md").read_text())
@@ -232,9 +270,14 @@ class FactoryV2Test(unittest.TestCase):
 
 
 class InstallTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.repo = make_repo()  # read-only: tests that change the repo or run checks.sh make their own
+        install(cls.repo)
+
     def test_writes_factory_and_verifies(self):
         repo = make_repo()
-        res = install(repo)
+        res = install_with_real_verify(repo)
         out = json.loads(res.stdout)
         self.assertEqual(out["verify"], {"policy tests": "ok", "checks.sh syntax": "ok", "job summary": "ok"})
         for rel in ("factory/bin/job", "factory/bin/gate", "factory/bin/route", "factory/dashboard.html",
@@ -246,31 +289,27 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(os.access(repo / "factory/checks.sh", os.X_OK))
 
     def test_installs_catchup_skill_as_read_only_digest(self):
-        repo = make_repo()
-        install(repo)
+        repo = self.repo
         text = (repo / ".claude/skills/catchup/SKILL.md").read_text()
         self.assertTrue(text.startswith("---\nname: catchup\n"))
         self.assertIn("You\nchange nothing", text)
 
     def test_installs_all_eight_factory_agents_and_no_project_agents(self):
-        repo = make_repo()
-        install(repo)
+        repo = self.repo
         names = sorted(p.name for p in (repo / ".claude/agents").glob("*.md"))
         self.assertEqual(names, sorted(f"{n}.md" for n in [
             "approver", "builder", "intake", "reviewer-code", "reviewer-security",
             "reviewer-ui", "reviewer-ux", "spec-writer"]))
 
     def test_intake_gets_project_line_and_no_placeholder_remains(self):
-        repo = make_repo()
-        install(repo)
+        repo = self.repo
         intake = (repo / ".claude/agents/intake.md").read_text()
         self.assertIn("A tiny test project.", intake)
         for path in (repo / ".claude/agents").glob("*.md"):
             self.assertNotIn("{{", path.read_text(), path.name)
 
     def test_config_reflects_answers(self):
-        repo = make_repo()
-        install(repo)
+        repo = self.repo
         config = json.loads((repo / "factory/config.json").read_text())
         self.assertEqual(config["auto_merge"], {"max_risk": "low", "deny_surfaces": ["security"],
                                                 "escalate_paths": ["src/payments/*"]})
@@ -280,6 +319,7 @@ class InstallTest(unittest.TestCase):
     def test_generated_checks_pass_and_fail_correctly(self):
         repo = make_repo()
         install(repo)
+        trim_policy_tests(repo)
         ok = subprocess.run(["bash", "factory/checks.sh"], cwd=repo, capture_output=True, text=True)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertIn("all checks passed", ok.stdout)
@@ -287,6 +327,7 @@ class InstallTest(unittest.TestCase):
         bad = {**GOOD_ANSWERS, "checks": [{"label": "fails", "cmd": "false", "limit": 60}]}
         repo2 = make_repo()
         install(repo2, bad)
+        trim_policy_tests(repo2)
         res = subprocess.run(["bash", "factory/checks.sh"], cwd=repo2, capture_output=True, text=True)
         self.assertNotEqual(res.returncode, 0)
 
@@ -294,6 +335,7 @@ class InstallTest(unittest.TestCase):
         repo = make_repo()
         quoted = {**GOOD_ANSWERS, "checks": [{"label": "it's quoted", "cmd": "test \"$(echo 'ok')\" = ok", "limit": 60}]}
         install(repo, quoted)
+        trim_policy_tests(repo)
         res = subprocess.run(["bash", "factory/checks.sh"], cwd=repo, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
@@ -336,8 +378,7 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0)
 
     def test_agents_md_created_when_missing(self):
-        repo = make_repo()
-        install(repo)
+        repo = self.repo
         text = (repo / "AGENTS.md").read_text()
         self.assertIn("## Software factory", text)
 
@@ -529,6 +570,9 @@ class VerifyTest(unittest.TestCase):
     def test_a_stray_process_does_not_stall_verify(self):
         repo = make_repo()
         install(repo)
+        # The stray test alone, so the real verify() below takes seconds, not the full policy suite.
+        for path in (repo / "factory/tests").glob("test_*.py"):
+            path.unlink()
         # A policy test that leaves a sleep behind holding the inherited stdout/stderr.
         pidfile = repo / "stray.pid"
         self.addCleanup(self.kill_pidfile, pidfile)
@@ -536,13 +580,13 @@ class VerifyTest(unittest.TestCase):
             "import subprocess\nimport unittest\n\n\n"
             "class StrayTest(unittest.TestCase):\n"
             "    def test_leaves_a_sleep_behind(self):\n"
-            f"        subprocess.run(['bash', '-c', 'sleep 30 & echo $! > {pidfile}'], check=True)\n")
+            f"        subprocess.run(['bash', '-c', 'sleep 24 & echo $! > {pidfile}'], check=True)\n")
         spec = importlib.util.spec_from_file_location("install_factory", INSTALLER)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         start = time.monotonic()
         out = mod.verify(repo)
-        self.assertLess(time.monotonic() - start, 25)  # the stray sleeps 30s
+        self.assertLess(time.monotonic() - start, 8)  # the stray sleeps 24s
         self.assertEqual(out["policy tests"], "ok")
         self.assertTrue(pidfile.exists())  # the stray really ran
 
@@ -552,6 +596,35 @@ class VerifyTest(unittest.TestCase):
                 os.kill(int(pidfile.read_text()), signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+    def test_at_most_two_tests_use_the_real_verify(self):
+        users, strays = real_verify_users(Path(__file__)), []
+        users += real_verify_users(Path(__file__).with_name("test_manifest.py"))
+        self.assertLessEqual(len(users), REAL_VERIFY_LIMIT, users)
+        for name, test in users:
+            if test is None:
+                strays.append(name)
+        self.assertEqual(strays, [], "call the real verify() from a test method, not a helper")
+
+
+def real_verify_users(path):
+    """(file, test) for each test method that calls the real verify(), and (file, None) for each call elsewhere."""
+    found = []
+
+    def visit(node, test):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test_"):
+                visit(child, child.name)
+                continue
+            if isinstance(child, ast.Call):
+                func = child.func
+                name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+                if name in REAL_VERIFY_CALLS and (path.name, test) not in found:
+                    found.append((path.name, test))
+            visit(child, test)
+
+    visit(ast.parse(path.read_text()), None)
+    return found
 
 
 if __name__ == "__main__":

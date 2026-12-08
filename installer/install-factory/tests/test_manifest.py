@@ -32,6 +32,18 @@ ANSWERS = {
 BIN = ["job", "gate", "route", "locked", "job-watch", "job-diff", "rtk-hook"]
 AGENTS = ["approver", "builder", "intake", "reviewer-code", "reviewer-security",
           "reviewer-ui", "reviewer-ux", "spec-writer"]
+# Runs the installer CLI (argv: installer path, then its arguments) with verify() stubbed, as in
+# test_install_factory.py: the real one runs the installed repo's whole factory/tests suite.
+STUB_VERIFY = r"""
+import importlib.util, sys
+sys.dont_write_bytecode = True
+sys.argv = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("install_factory", sys.argv[0])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.verify = lambda repo, timeout=None: {"policy tests": "ok", "checks.sh syntax": "ok", "job summary": "ok"}
+mod.main(sys.argv[1:])
+"""
 
 
 def load(skill=SKILL):
@@ -192,8 +204,8 @@ class RecordsTest(unittest.TestCase):
 
     def test_full_install_in_isolated_mode(self):
         repo = make_repo()
-        res = subprocess.run([sys.executable, "-I", str(INSTALLER), "install", str(repo), "--answers",
-                              write_answers(ANSWERS), "--no-labels"], capture_output=True, text=True)
+        res = subprocess.run([sys.executable, "-I", "-c", STUB_VERIFY, str(INSTALLER), "install", str(repo),
+                              "--answers", write_answers(ANSWERS), "--no-labels"], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(records(repo)[0]["version"], VERSION)
 
