@@ -22,7 +22,8 @@ USES = re.compile(r"\s*(?:- )?uses: actions/(checkout|upload-artifact|download-a
                   r"@[0-9a-f]{40} # v\d+\.\d+\.\d+")
 ONLY_MAIN = "github.ref == 'refs/heads/main'"
 SUITES = [f"python3 -m unittest discover -q -s {path}"
-          for path in ("factory/tests", "installer/install-factory/tests", "installer/release/tests")]
+          for path in ("factory/tests", "installer/install-factory/tests", "installer/release/tests",
+                       "installer/update-factory/tests")]
 TOKEN = "${{ github.token }}"
 PUBLISH_PERMISSIONS = {"contents": "write", "id-token": "write", "attestations": "write"}
 
