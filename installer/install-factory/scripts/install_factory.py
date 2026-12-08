@@ -20,27 +20,45 @@
         }
 
 Refuses a repo that already has factory/ unless --force, which rewrites the factory
-files and keeps factory/jobs/ (job state).
+files, config.json and checks.sh and keeps factory/jobs/ (job state). Use update instead.
 
   install_factory.py update  <repo>
       Read-only. Prints JSON: the plan for updating the installed factory to this release.
       Exits 0 whenever it prints a plan; a plan that can't be applied says why in blocked_by.
-      There is no way to apply a plan yet.
+
+  install_factory.py update  <repo> --apply <answers.json>
+      Applies the plan. The answers file holds an answer for every edited file of the plan:
+        {
+          "plan_id":      str,                                   # the plan's plan_id
+          "files":        {path: "keep" | "replace", ...},       # the section is AGENTS.md#software-factory
+          "project_line": str                                    # required when intake.md is written
+        }
+      Backs up every file it changes under .claude/factory-backups/<stamp>/ first, and restores
+      them after a failure, a signal or a failed verify. Exits 0 on success (changes uncommitted),
+      2 when it refuses (nothing written), 1 when it failed and rolled back, 3 when the rollback
+      left a file that something else changed.
+
+  install_factory.py update  <repo> --rollback
+      Restores the files of an interrupted apply from its backup. Same exit codes.
 """
 
 import argparse
+import contextlib
 import datetime as dt
 import difflib
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional
@@ -96,6 +114,8 @@ SETTINGS = ".claude/settings.local.json"
 COMMITTED_RECORD = "factory/install.json"
 LOCAL_RECORD = ".claude/factory-install.json"
 JOBS = "factory/jobs"
+AGENT_LOG = ".claude/agent-usage.md"
+BACKUPS = ".claude/factory-backups"
 
 # Job stages of template/factory/bin/job.
 RUNNING_STAGES = {"intake", "spec", "build", "gate", "review", "approve", "merging"}
@@ -110,6 +130,9 @@ MAX_PROJECT_LINE = 500
 MAX_DIFF_PAIRS = 5_000_000
 # Control, format and surrogate characters, line and paragraph separators: they can hide instructions.
 HIDDEN_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
+
+UPDATE_POINTER = ("to update it and keep its edits, use /update-factory or run `install_factory.py update <repo>`; "
+                  "--force rewrites config.json and checks.sh")
 
 SKIP_DIRS = {"node_modules", ".venv", "venv", "build", "dist", "target", "DerivedData",
              "vendor", "factory", ".worktrees", "__pycache__", "Pods", "Carthage"}
@@ -443,7 +466,7 @@ def cmd_detect(args):
     if not stacks:
         warnings.append("no known stack detected: the checks must be written by hand")
     if (repo / "factory").exists():
-        warnings.append("factory/ already exists: install needs --force")
+        warnings.append(f"factory/ already exists: {UPDATE_POINTER}; install needs --force")
     orca_running = False
     if shutil.which("orca"):
         status = run(["orca", "status", "--json"], repo)
@@ -699,7 +722,10 @@ def create_labels(repo):
     return results
 
 
-def verify(repo):
+def verify(repo, timeout=None):
+    """Each check's result: "ok" or why not. With a timeout in seconds for all of them, the check that
+    exceeds it is killed and fails, and the ones after it don't run."""
+    deadline = None if timeout is None else time.monotonic() + timeout
     checks = [
         ("policy tests", ["python3", "-B", "-m", "unittest", "discover", "-q", "-s", "factory/tests"]),
         ("checks.sh syntax", ["bash", "-n", "factory/checks.sh"]),
@@ -708,8 +734,16 @@ def verify(repo):
     out = {}
     for label, cmd in checks:
         # Files, not pipes: a process a check leaves behind can't keep verify() waiting for EOF.
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0:
+            out[label] = f"not run: the {timeout}s limit was reached"
+            continue
         with tempfile.TemporaryFile("w+") as stdout, tempfile.TemporaryFile("w+") as stderr:
-            code = subprocess.run(cmd, cwd=repo, stdout=stdout, stderr=stderr).returncode
+            try:
+                code = subprocess.run(cmd, cwd=repo, stdout=stdout, stderr=stderr, timeout=left).returncode
+            except subprocess.TimeoutExpired:
+                out[label] = f"killed: exceeded the {timeout}s limit"
+                continue
             stdout.seek(0)
             stderr.seek(0)
             err, text = stderr.read(), stdout.read()
@@ -723,8 +757,10 @@ def cmd_install(args):
         die(f"{repo} is not a git repository root (run `git init` there first)")
     answers = json.loads(Path(args.answers).read_text())
     validate_answers(answers)
-    if (repo / "factory").exists() and not args.force:
-        die("factory/ already exists; re-run with --force to rewrite the factory files (factory/jobs/ is kept)")
+    if (repo / "factory").exists():
+        if not args.force:
+            die(f"factory/ already exists: {UPDATE_POINTER} (factory/jobs/ is kept)")
+        print(f"install-factory: warning: factory/ already exists: {UPDATE_POINTER}", file=sys.stderr)
 
     version = installer_version()
     known = load_shipped_hashes()
@@ -785,7 +821,7 @@ def cmd_install(args):
         sys.exit(1)
 
 
-# ---------- update (plan only) ----------
+# ---------- update: the plan ----------
 
 class Migration(NamedTuple):
     """A structural change to files of an installed factory, the only kind allowed to config.json or checks.sh.
@@ -1151,6 +1187,47 @@ def missing_config(config, default):
     }
 
 
+def update_paths(release):
+    """Every path an update may write or delete. None comes from a record, the answers or a manifest."""
+    return {*release.files, *release.known, "AGENTS.md", ".gitignore", CONFIG, SETTINGS, COMMITTED_RECORD,
+            LOCAL_RECORD, *(path for migration in MIGRATIONS for path in migration.files)} - {AGENTS_SECTION}
+
+
+def check_manifest(manifest):
+    require_type("format", type(manifest.get("format")) is int and manifest["format"] == 1)
+    require_type("state", manifest.get("state") in ("applying", "done", "rolled-back"))
+    require_type("created_dirs", is_string_list(manifest.get("created_dirs")))
+    paths = manifest.get("paths")
+    require_type("paths", isinstance(paths, dict) and all(isinstance(item, dict) for item in paths.values()))
+
+
+def find_backups(files):
+    """{backup directory: manifest} of the backups that have a manifest; reports every entry it can't use.
+    A directory without manifest.json is skipped: apply writes the manifest before it changes the repo."""
+    found = {}
+    try:
+        if not files.exists(BACKUPS, directory=True):
+            return found
+        try:
+            names = sorted(os.listdir(files.repo / BACKUPS))
+        except OSError as e:
+            files.refuse("bad-path", BACKUPS, f"cannot be read: {e.strerror}")
+    except Refused:
+        return found
+    for name in names:
+        folder = f"{BACKUPS}/{name}"
+        try:
+            files.exists(folder, directory=True)
+            state = files.read(f"{folder}/manifest.json", whole=True, unreadable="bad-json")
+        except Refused:
+            continue
+        if state is not None:
+            manifest = files.json_object(f"{folder}/manifest.json", state, check_manifest)
+            if manifest is not None:
+                found[folder] = manifest
+    return found
+
+
 def repo_refusal(repo):
     """The (code, path, message) that stops the plan before anything in the repo is read, else None."""
     try:
@@ -1168,7 +1245,8 @@ def repo_refusal(repo):
     return None
 
 
-def update_plan(repo, release):
+def update_plan(repo, release, found=None):
+    """The plan JSON. found, when given, receives what apply needs: the states and JSON values read."""
     files = RepoFiles(repo)
     nothing = {"version": None, "commit": None}
     plan = {"plan_id": None, "installed": {"committed": nothing, "local": nothing},
@@ -1185,17 +1263,17 @@ def update_plan(repo, release):
     # Everything an update could touch. Refused paths are left out of states.
     json_checks = {CONFIG: check_config, SETTINGS: check_settings,
                    COMMITTED_RECORD: check_record, LOCAL_RECORD: check_record}
-    touched = {*release.files, *release.known, "AGENTS.md", ".gitignore", *json_checks,
-               *(path for migration in MIGRATIONS for path in migration.files)} - {AGENTS_SECTION}
     states = {}
-    for path in sorted(touched):
+    for path in sorted(update_paths(release)):
         try:
             states[path] = files.read(path, whole=path in json_checks or path in ("AGENTS.md", ".gitignore"),
                                       unreadable="bad-json" if path in json_checks else "bad-path")
         except Refused:
             pass
-    files.check_access(".claude/agent-usage.md")
-    files.check_access(".claude/factory-backups", directory=True)
+    files.check_access(AGENT_LOG)
+    for folder, manifest in find_backups(files).items():
+        if manifest["state"] == "applying":
+            files.block("interrupted-apply", folder, "an update was interrupted: run update --rollback")
     check_jobs(files)
 
     if CONFIG in states and states[CONFIG] is None:
@@ -1233,12 +1311,638 @@ def update_plan(repo, release):
     if not files.blocked:
         plan["plan_id"] = canonical_digest([release.digest, {path: state and [state.mode, state.digest]
                                                              for path, state in states.items()}])
+    if found is not None:
+        found.update(states=states, values=values)
     return plan
+
+
+# ---------- update: apply and rollback ----------
+
+VERIFY_TIMEOUT = 600
+ANSWER_KEYS = {"plan_id", "files", "project_line"}
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+class Refusal(Exception):
+    """Apply or rollback stops before it writes: (code, path, message) for each reason."""
+
+    def __init__(self, reasons):
+        super().__init__("; ".join(f"{code} {path}: {message}" for code, path, message in reasons))
+        self.reasons = reasons
+
+
+class Failed(Exception):
+    """Apply stops before it changes the repo, for a reason that is not a refusal."""
+
+
+class Interrupted(BaseException):
+    pass
+
+
+class Change(NamedTuple):
+    data: bytes
+    mode: int
+
+
+class Work(NamedTuple):
+    changes: dict       # path -> Change, or None to delete; records last
+    priors: dict        # path -> FileState read whole, or None when absent
+    created_dirs: list  # directories the writes create, shallowest first
+    actions: dict       # path -> "written", "deleted" or "kept"
+    agents_section: str
+    migrations: list    # numbers run
+    base: str
+
+
+def shown(text):
+    """Untrusted text for stderr: control and non-ASCII characters escaped."""
+    return json.dumps(text)[1:-1] if isinstance(text, str) else str(text)
+
+
+def blocked_reasons(files):
+    return [(item["code"], item["path"], item["message"]) for item in files.blocked]
+
+
+def check_path(repo, path, directory=False):
+    """RepoFiles.exists for a path about to be used; a Refusal names it."""
+    files = RepoFiles(repo)
+    try:
+        return files.exists(path, directory)
+    except Refused:
+        raise Refusal(blocked_reasons(files)) from None
+
+
+def read_whole(repo, path):
+    files = RepoFiles(repo)
+    try:
+        return files.read(path, whole=True)
+    except Refused:
+        raise Refusal(blocked_reasons(files)) from None
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def parent_dirs(path):
+    parts = path.split("/")
+    return ["/".join(parts[:i]) for i in range(1, len(parts))]
+
+
+def make_parents(repo, path):
+    """Create the missing parent directories of path one level at a time, never through a symlink."""
+    for folder in parent_dirs(path):
+        if not check_path(repo, folder, directory=True):
+            os.mkdir(repo / folder)
+
+
+def temp_name(path, tag):
+    folder, _, name = path.rpartition("/")
+    return f"{folder}/.{name}.{tag}" if folder else f".{name}.{tag}"
+
+
+def write_path(repo, path, data, mode, tag):
+    """Write a file of the repo through a temp file in its directory: fsync, chmod, os.replace."""
+    make_parents(repo, path)
+    check_path(repo, path)
+    remove_path(repo, temp_name(path, tag))  # left by a killed run
+    tmp = repo / temp_name(path, tag)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            os.fchmod(f.fileno(), mode)
+        os.replace(tmp, repo / path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    fsync_dir((repo / path).parent)
+
+
+def remove_path(repo, path):
+    if check_path(repo, path):
+        os.unlink(repo / path)
+        fsync_dir((repo / path).parent)
+
+
+def change_path(repo, path, change, tag):
+    """One write of an apply or a rollback: change is a Change, or None to delete."""
+    if change is None:
+        remove_path(repo, path)
+    else:
+        write_path(repo, path, change.data, change.mode, tag)
+
+
+@contextlib.contextmanager
+def signal_handlers(handler):
+    old = {signum: signal.signal(signum, handler) for signum in SIGNALS}
+    try:
+        yield
+    finally:
+        for signum, previous in old.items():
+            signal.signal(signum, previous)
+
+
+def raise_interrupted(signum, frame):
+    raise Interrupted(f"interrupted by {signal.Signals(signum).name}")
+
+
+def read_answers(path):
+    try:
+        data = Path(path).read_bytes()
+    except OSError as e:
+        raise Refusal([("bad-answers", shown(str(path)), f"cannot be read: {e.strerror}")]) from None
+    try:
+        answers = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise Refusal([("bad-answers", shown(str(path)), "not JSON")]) from None
+    if not isinstance(answers, dict):
+        raise Refusal([("bad-answers", shown(str(path)), "not a JSON object")])
+    reasons = [("bad-answers", shown(key), "not an answers key") for key in sorted(set(answers) - ANSWER_KEYS)]
+    if not isinstance(answers.get("plan_id"), str):
+        reasons.append(("bad-answers", "plan_id", "missing or not a string"))
+    if not isinstance(answers.get("files"), dict):
+        reasons.append(("bad-answers", "files", "missing or not an object"))
+    if not isinstance(answers.get("project_line", ""), str):
+        reasons.append(("bad-answers", "project_line", "not a string"))
+    if reasons:
+        raise Refusal(reasons)
+    return answers
+
+
+def check_answers(answers, plan, edited):
+    reasons = []
+    if answers["plan_id"] != plan["plan_id"]:
+        reasons.append(("stale-plan", "plan_id", "differs from the plan now: make the plan again"))
+    for path in sorted(edited - set(answers["files"])):
+        reasons.append(("missing-answer", path, "edited: answer keep or replace"))
+    for path, value in sorted(answers["files"].items()):
+        if path not in edited:
+            reasons.append(("unknown-path", shown(path), "not an edited path of the plan"))
+        elif value not in ("keep", "replace"):
+            reasons.append(("bad-answer", path, "the answer must be keep or replace"))
+    if "project_line" in answers and not valid_project_line(answers["project_line"]):
+        reasons.append(("bad-project-line", "project_line",
+                        f"must be one line of at most {MAX_PROJECT_LINE} characters, without control characters"))
+    if reasons:
+        raise Refusal(reasons)
+
+
+def new_agents_md(repo, data, release):
+    """AGENTS.md with the release's section: created, appended, or in place of the lines of the old one."""
+    template = (TEMPLATE / "AGENTS-factory-section.md").read_bytes()
+    if data is None:
+        return f"# {repo.name} — rules for every agent\n\n".encode() + template
+    lines = data.split(b"\n")
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == AGENTS_HEADING.encode()), None)
+    if start is None:
+        return data.rstrip() + b"\n\n" + template
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith((b"# ", b"## "))), len(lines))
+    after = b"\n".join(lines[end:])
+    return b"".join(line + b"\n" for line in lines[:start]) + release.section + (b"\n" + after if after else b"")
+
+
+def run_migrations(repo, plan, target, states):
+    """Run the pending migrations into target; the numbers run."""
+    pending = {item["number"] for item in plan["migrations"]}
+    numbers = []
+    for migration in MIGRATIONS:
+        if migration.number not in pending:
+            continue
+        before = {}
+        for path in migration.files:
+            if path in target:
+                before[path] = None if target[path] is None else target[path].data
+            else:
+                state = read_whole(repo, path)
+                before[path] = state and state.data
+        try:
+            after = migration.apply(dict(before))
+            if not isinstance(after, dict) or set(after) - set(migration.files) or \
+                    not all(data is None or isinstance(data, bytes) for data in after.values()):
+                raise ValueError("it changed a path it doesn't declare, or returned something else than contents")
+        except Exception as e:
+            raise Failed(f"migration {migration.number} failed: {e}; nothing was written") from None
+        for path, data in after.items():
+            if data != before[path]:
+                state = states.get(path)
+                target[path] = None if data is None else Change(data, state.mode if state else 0o644)
+        numbers.append(migration.number)
+    return numbers
+
+
+def plan_changes(repo, release, plan, found, answers, updated_at):
+    """Everything apply would write, computed before anything is. Refuses what the answers don't allow."""
+    states, values = found["states"], found["values"]
+    section = plan["agents_section"]
+    edited = {item["path"] for item in plan["files"] if item["class"] == "edited"}
+    if section["class"] == "edited":
+        edited.add(AGENTS_SECTION)
+    check_answers(answers, plan, edited)
+
+    def replaced(path):
+        return answers["files"].get(path) == "replace"
+
+    intake = next((item["class"] for item in plan["files"] if item["path"] == INTAKE), None)
+    writes_intake = intake in ("new", "replace") or intake == "edited" and replaced(INTAKE)
+    if writes_intake and "project_line" not in answers:
+        raise Refusal([("needs-project-line", INTAKE, "intake.md is written: the answers need a project_line")])
+    line = answers["project_line"] if writes_intake else plan["project_line"]["line"]
+    line = line and line.strip()
+    shipped = release.files if line is None else shipped_files(line)
+
+    target, actions = {}, {}
+    for item in plan["files"]:
+        path, cls = item["path"], item["class"]
+        if cls == "removed":
+            target[path], actions[path] = None, "deleted"
+        elif cls in ("new", "replace") or cls == "edited" and replaced(path):
+            target[path], actions[path] = Change(shipped[path].data, shipped[path].mode), "written"
+        elif cls == "edited":
+            actions[path] = "kept"
+    agents = states["AGENTS.md"]
+    if section["class"] in ("new", "replace") or section["class"] == "edited" and replaced(AGENTS_SECTION):
+        target["AGENTS.md"] = Change(new_agents_md(repo, agents and agents.data, release),
+                                     agents.mode if agents else 0o644)
+        agents_action = "written"
+    else:
+        agents_action = "kept" if section["class"] == "edited" else "same"
+
+    config = values[CONFIG]
+    added = plan["config"]
+    if any(added.values()):
+        config.update(added["add"])
+        if added["add_prices"]:
+            config["prices_usd_per_mtok"].update(added["add_prices"])
+        if added["add_protected_paths"]:
+            config["protected_paths"].extend(added["add_protected_paths"])
+        target[CONFIG] = Change(json_text(config).encode(), states[CONFIG].mode)
+    if plan["deny_rules"]:
+        settings, state = values.get(SETTINGS) or {}, states[SETTINGS]
+        settings.setdefault("permissions", {}).setdefault("deny", []).extend(plan["deny_rules"])
+        target[SETTINGS] = Change(json_text(settings).encode(), state.mode if state else 0o644)
+    if plan["gitignore"]:
+        state = states[".gitignore"]
+        data = state.data if state else b""
+        sep = b"" if not data or data.endswith(b"\n") else b"\n"
+        target[".gitignore"] = Change(data + sep + "\n".join(plan["gitignore"]).encode() + b"\n",
+                                      state.mode if state else 0o644)
+    migrations = run_migrations(repo, plan, target, states)
+
+    changes = {}
+    for path, change in sorted(target.items()):
+        state = states.get(path)
+        if change is None and state is None or change is not None and state is not None and \
+                state.digest == sha256(change.data) and state.mode == change.mode:
+            continue
+        changes[path] = change
+    actions = {path: action for path, action in actions.items() if action == "kept" or path in changes}
+    if agents_action == "written" and "AGENTS.md" not in changes:
+        agents_action = "same"
+
+    def final(path):
+        if path in target:
+            return target[path] and sha256(target[path].data)
+        return states[path] and states[path].digest
+
+    agents_now = target["AGENTS.md"].data if "AGENTS.md" in target else agents and agents.data
+    agents_now = agents_now and factory_section(agents_now)
+    kept = {path for path, action in actions.items() if action == "kept"}
+    if agents_action == "kept":
+        kept.add(AGENTS_SECTION)
+
+    def record(scope, old, updated):
+        """A record after the update. A kept file that is missing gets the release's hash: still edited."""
+        value = {"format": RECORD_FORMAT, "version": release.version, "commit": release.commit}
+        carried = ("installed_at", "rtk", "rtk_path", "rtk_version") if scope == "committed" else ("installed_at",)
+        value.update((key, old[key]) for key in carried if key in old)
+        if updated is not None:
+            value["updated_at"] = updated
+        if scope == "local" and line is not None:
+            value["project_line"] = line
+        hashes = {path: final(path) or sha256(file.data) for path, file in shipped.items() if file.record == scope}
+        if scope == "committed" and agents_now is not None:
+            hashes[AGENTS_SECTION] = sha256(agents_now)
+        value["files"] = dict(sorted(hashes.items()))
+        value["edited"] = sorted(path for path in kept if path in hashes)
+        if scope == "committed":
+            value["migrations"] = old.get("migrations", []) + migrations
+        return value
+
+    # A record is written only when more than its timestamp would change.
+    for path, scope in ((COMMITTED_RECORD, "committed"), (LOCAL_RECORD, "local")):
+        old, state = values.get(path) or {}, states[path]
+        held = record(scope, old, old.get("updated_at"))
+        if "migrations" in held and not held["migrations"] and "migrations" not in old:
+            del held["migrations"]
+        if state is None or json_text(held).encode() != state.data:
+            changes[path] = Change(json_text(record(scope, old, updated_at)).encode(), state.mode if state else 0o644)
+
+    priors, created_dirs = {}, []
+    for path, change in changes.items():
+        prior, state = read_whole(repo, path), states.get(path)
+        if (prior and (prior.digest, prior.mode)) != (state and (state.digest, state.mode)):
+            raise Refusal([("changed", path, "changed since the plan was made: make the plan again")])
+        priors[path] = prior
+        if change is not None:
+            for folder in parent_dirs(path):
+                if folder not in created_dirs and not check_path(repo, folder, directory=True):
+                    created_dirs.append(folder)
+    base = config.get("base_branch")
+    return Work(changes, priors, created_dirs, actions, agents_action, migrations,
+                base if isinstance(base, str) and base else default_branch(repo))
+
+
+def make_backup(repo, release, stamp, work):
+    """The backup directory and its manifest, fsynced: the prior content of every path apply changes."""
+    for folder in (".claude", BACKUPS):
+        if not check_path(repo, folder, directory=True):
+            os.mkdir(repo / folder, 0o700 if folder == BACKUPS else 0o777)
+    name, n = stamp, 1
+    while True:
+        folder = f"{BACKUPS}/{name}"
+        check_path(repo, BACKUPS, directory=True)
+        try:
+            os.mkdir(repo / folder, 0o700)
+            break
+        except FileExistsError:
+            n += 1
+            name = f"{stamp}-{n}"
+    fsync_dir(repo / BACKUPS)
+    write_path(repo, f"{folder}/.gitignore", b"*\n", 0o600, "tmp")
+    paths = {}
+    for number, (path, change) in enumerate(work.changes.items(), 1):
+        prior = work.priors[path]
+        file = None
+        if prior is not None:
+            file = f"{number:04d}"
+            write_path(repo, f"{folder}/{file}", prior.data, 0o600, "tmp")
+        paths[path] = {"existed": prior is not None, "mode": prior and prior.mode, "file": file,
+                       "sha256": prior and prior.digest, "new_sha256": change and sha256(change.data),
+                       "new_mode": change and change.mode}
+    manifest = {"format": 1, "state": "applying", "release": release.version,
+                "created_dirs": work.created_dirs, "paths": paths}
+    write_path(repo, f"{folder}/manifest.json", json_text(manifest).encode(), 0o600, "tmp")
+    return folder, manifest
+
+
+def set_state(repo, folder, manifest, state):
+    manifest["state"] = state
+    write_path(repo, f"{folder}/manifest.json", json_text(manifest).encode(), 0o600, "tmp")
+
+
+def is_hash(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def is_mode(value):
+    return type(value) is int and 0 <= value <= 0o777
+
+
+def checked_backup(repo, release, folder, manifest):
+    """The prior contents of a backup by path, after checking that the manifest names only paths an update
+    may touch and that each numbered file still has its recorded hash. Refuses anything else."""
+    allowed = update_paths(release)
+    dirs = {folder for path in allowed for folder in parent_dirs(path)}
+    reasons = [("bad-manifest", shown(d), "not a directory an update creates")
+               for d in manifest["created_dirs"] if d not in dirs]
+    priors = {}
+    for path, item in manifest["paths"].items():
+        if path not in allowed:
+            reasons.append(("bad-manifest", shown(path), "not a path an update writes"))
+            continue
+        existed, file = item.get("existed"), item.get("file")
+        new = item.get("new_sha256")
+        shape = isinstance(existed, bool) and (new is None and item.get("new_mode") is None or
+                                               is_hash(new) and is_mode(item.get("new_mode")))
+        if existed:
+            shape = shape and isinstance(file, str) and re.fullmatch(r"[0-9]{4,}", file) is not None and \
+                is_hash(item.get("sha256")) and is_mode(item.get("mode"))
+        else:
+            shape = shape and file is None and item.get("sha256") is None and item.get("mode") is None
+        if not shape:
+            reasons.append(("bad-manifest", path, "not a backup entry"))
+            continue
+        try:
+            check_path(repo, path)
+            if existed:
+                state = read_whole(repo, f"{folder}/{file}")
+                if state is None or state.digest != item["sha256"]:
+                    reasons.append(("bad-backup", f"{folder}/{file}", f"missing or not the backup of {path}"))
+                    continue
+                priors[path] = state.data
+        except Refusal as e:
+            reasons.extend(e.reasons)
+    if reasons:
+        raise Refusal(reasons)
+    return priors
+
+
+def roll_back(repo, release, folder, manifest):
+    """Restore every path of the manifest that holds what apply wrote; the paths left alone because
+    something else changed them. Removes the directories apply created when empty."""
+    priors = checked_backup(repo, release, folder, manifest)
+    name = folder.rsplit("/", 1)[1]
+    left = []
+    with signal_handlers(signal.SIG_IGN):
+        for path, item in reversed(manifest["paths"].items()):
+            for tag in (f"factory-update-{name}", f"factory-rollback-{name}"):
+                with contextlib.suppress(Refusal):
+                    remove_path(repo, temp_name(path, tag))
+            try:
+                state = RepoFiles(repo).read(path)
+            except Refused:
+                left.append(path)
+                continue
+            now = state and (state.digest, state.mode)
+            written = item["new_sha256"] and (item["new_sha256"], item["new_mode"])
+            if now == written or now is None and written is not None:
+                change = Change(priors[path], item["mode"]) if item["existed"] else None
+                try:
+                    change_path(repo, path, change, f"factory-rollback-{name}")
+                except Refusal:
+                    left.append(path)
+            elif (now and now[0]) != item["sha256"]:
+                left.append(path)
+        for created in sorted(manifest["created_dirs"], key=lambda d: d.count("/"), reverse=True):
+            with contextlib.suppress(Refusal, OSError):
+                if check_path(repo, created, directory=True):
+                    os.rmdir(repo / created)
+        set_state(repo, folder, manifest, "rolled-back")
+    return sorted(left)
+
+
+def report_rollback(repo, folder, left, error=None):
+    result = {"repo": str(repo), "backup": folder, "rolled_back": True, "left": left}
+    if error is not None:
+        result["error"] = error
+    print(json.dumps(result, indent=2))
+    for path in left:
+        print(f"install-factory: left alone, changed by something else since the apply: {path}", file=sys.stderr)
+    return 3 if left else 1 if error is not None else 0
+
+
+def fail(repo, release, folder, manifest, error):
+    print(f"install-factory: apply failed, rolling back: {error}", file=sys.stderr)
+    try:
+        left = roll_back(repo, release, folder, manifest)
+    except Exception as e:
+        print(f"install-factory: the rollback failed: {e}; fix it, then run update --rollback", file=sys.stderr)
+        return 3
+    return report_rollback(repo, folder, left, error)
+
+
+def lock_jobs(repo):
+    """Lock every job folder as factory/bin/job does, without waiting: the open lock files."""
+    fds = []
+    try:
+        if not check_path(repo, JOBS, directory=True):
+            return fds
+        for name in sorted(os.listdir(repo / JOBS)):
+            mode = os.lstat(repo / JOBS / name).st_mode
+            if not stat.S_ISDIR(mode) and not stat.S_ISLNK(mode):
+                continue
+            path = f"{JOBS}/{name}/.lock"
+            check_path(repo, path)
+            fds.append(os.open(repo / path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644))
+            try:
+                fcntl.flock(fds[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refusal([("job-locked", path, "a factory/bin/job process holds this job")]) from None
+        jobs = RepoFiles(repo)
+        check_jobs(jobs)
+        if jobs.blocked:
+            raise Refusal(blocked_reasons(jobs))
+    except BaseException:
+        unlock_jobs(fds)
+        raise
+    return fds
+
+
+def unlock_jobs(fds):
+    for fd in fds:
+        os.close(fd)
+
+
+def append_log(repo, release, day, summary):
+    entry = (f"\n## {day} — Software factory updated\n\n"
+             f"**Task:** update the software factory to install-factory {release.version} "
+             f"({f'commit {release.commit}' if release.commit else 'commit unknown'}).\n\n"
+             f"**Tools/skills:** install-factory skill, `install_factory.py update --apply`.\n\n"
+             f"**Outcome:** {summary}\n").encode()
+    state = read_whole(repo, AGENT_LOG)
+    data = state.data.rstrip() + b"\n" if state else \
+        b"# Agent Usage Log\n\nComprehensive log of main-agent, subagent, and tool/skill use.\n"
+    write_path(repo, AGENT_LOG, data + entry, state.mode if state else 0o644, "tmp")
+
+
+def apply_update(repo, release, answers_path):
+    now = dt.datetime.now(dt.timezone.utc)
+    found = {}
+    plan = update_plan(repo, release, found)
+    if plan["blocked_by"]:
+        raise Refusal([(item["code"], item["path"], item["message"]) for item in plan["blocked_by"]])
+    answers = read_answers(answers_path)
+    work = plan_changes(repo, release, plan, found, answers, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    committed = [path for path in work.changes if not path.startswith(".claude/")]
+    result = {
+        "repo": str(repo), "backup": None, "files": work.actions, "agents_section": work.agents_section,
+        "config": plan["config"], "deny_rules": plan["deny_rules"], "gitignore": plan["gitignore"],
+        "migrations": work.migrations, "verify": None,
+        "uncommitted": "Nothing was committed: review the changes with git status and git diff.",
+        "git_add": "git add -- " + " ".join(shlex.quote(path) for path in committed) if committed else None,
+        "push_note": f"New job worktrees come from origin/{work.base}: commit and push this update "
+                     "before the next job starts.",
+    }
+    if not work.changes:
+        print(json.dumps(result, indent=2))
+        return 0
+
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    locks = lock_jobs(repo)
+    try:
+        with signal_handlers(raise_interrupted):
+            try:
+                folder, manifest = make_backup(repo, release, stamp, work)
+            except BaseException as e:
+                raise Failed(f"cannot write the backup: {e}; nothing in the repo was changed") from None
+            tag = f"factory-update-{folder.rsplit('/', 1)[1]}"
+            try:
+                for path, change in work.changes.items():
+                    change_path(repo, path, change, tag)
+            except BaseException as e:
+                return fail(repo, release, folder, manifest, str(e) or type(e).__name__)
+    finally:
+        unlock_jobs(locks)
+
+    with signal_handlers(raise_interrupted):
+        try:
+            result["verify"] = verify(repo, timeout=VERIFY_TIMEOUT)
+            failed = {label: value for label, value in result["verify"].items() if value != "ok"}
+            if failed:
+                raise Failed("verify failed: " + "; ".join(f"{label}: {value}" for label, value in failed.items()))
+        except BaseException as e:
+            return fail(repo, release, folder, manifest, str(e) or type(e).__name__)
+    set_state(repo, folder, manifest, "done")
+    result["backup"] = folder
+    try:
+        append_log(repo, release, now.strftime("%Y-%m-%d"),
+                   f"{len(work.changes)} files changed, backup {folder}; verify: {result['verify']}")
+    except (OSError, Refusal) as e:
+        print(f"install-factory: warning: {AGENT_LOG} not updated: {e}", file=sys.stderr)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def rollback_update(repo, release):
+    refusal = repo_refusal(repo)
+    if refusal:
+        raise Refusal([refusal])
+    files = RepoFiles(repo)
+    backups = find_backups(files)
+    if files.blocked:
+        raise Refusal(blocked_reasons(files))
+    applying = [folder for folder, manifest in backups.items() if manifest["state"] == "applying"]
+    if not applying:
+        print("nothing to roll back")
+        return 0
+    if len(applying) > 1:
+        raise Refusal([("interrupted-apply", folder, "one of several interrupted updates: restore them by hand")
+                       for folder in applying])
+    folder = applying[0]
+    checked_backup(repo, release, folder, backups[folder])
+    locks = lock_jobs(repo)
+    try:
+        left = roll_back(repo, release, folder, backups[folder])
+    finally:
+        unlock_jobs(locks)
+    return report_rollback(repo, folder, left)
 
 
 def cmd_update(args):
     release = load_release()
-    print(json.dumps(update_plan(Path(os.path.realpath(args.repo)), release), indent=2))
+    repo = Path(os.path.realpath(args.repo))
+    if args.apply is None and not args.rollback:
+        print(json.dumps(update_plan(repo, release), indent=2))
+        return
+    try:
+        code = rollback_update(repo, release) if args.rollback else apply_update(repo, release, args.apply)
+    except Refusal as e:
+        for code, path, message in e.reasons:
+            print(f"{code} {path}: {message}" if path is not None else f"{code}: {message}", file=sys.stderr)
+        code = 2
+    except Failed as e:
+        print(f"install-factory: {e}", file=sys.stderr)
+        code = 1
+    if code:
+        sys.exit(code)
 
 
 def main(argv):
@@ -1255,6 +1959,9 @@ def main(argv):
     i.set_defaults(fn=cmd_install)
     u = sub.add_parser("update")
     u.add_argument("repo")
+    action = u.add_mutually_exclusive_group()
+    action.add_argument("--apply", metavar="ANSWERS")
+    action.add_argument("--rollback", action="store_true")
     u.set_defaults(fn=cmd_update)
     args = p.parse_args(argv)
     args.fn(args)
