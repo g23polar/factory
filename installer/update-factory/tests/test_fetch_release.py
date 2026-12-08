@@ -332,6 +332,15 @@ class RefusalTest(FetchTestCase):
                                             "install.sh": b"#!/bin/sh\n"})
         self.assert_refused(self.fake.run(), "assets are")
 
+    def test_malformed_asset_list(self):
+        for assets in ([{"name": ["factory-3.0.0.tar.gz"]}, {"name": "factory-3.0.0.tar.gz.sha256"}],
+                       [{"name": {}}, {}], ["factory-3.0.0.tar.gz", "factory-3.0.0.tar.gz.sha256"], {}):
+            with self.subTest(assets=assets):
+                self.setUp()
+                self.fake.release("v3.0.0", archive(tree()))
+                self.fake.config["releases"][0]["assets"] = assets
+                self.assert_refused(self.fake.run(), "asset list is malformed")
+
     def test_download_differs_from_the_asset_list(self):
         data = archive(tree())
         self.fake.release("v3.0.0", data)

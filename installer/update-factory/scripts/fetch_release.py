@@ -101,7 +101,8 @@ def newest_release(work):
 
 def check_assets(release, names):
     assets = release.get("assets")
-    if not isinstance(assets, list) or not all(isinstance(a, dict) for a in assets):
+    if not isinstance(assets, list) or not all(isinstance(a, dict) and isinstance(a.get("name"), str)
+                                               for a in assets):
         raise FetchError("the release's asset list is malformed")
     found = [a.get("name") for a in assets]
     if len(found) != len(names) or set(found) != names:
