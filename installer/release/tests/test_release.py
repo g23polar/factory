@@ -334,7 +334,8 @@ class BuildTest(ReleaseTestCase):
         self.assertEqual({name.split("/")[0] for name in members}, {"factory-1.2.3"})
         self.assertTrue(all(m.isreg() or m.isdir() for m, _ in members.values()))
         files = {name.split("/", 1)[1]: data for name, (m, data) in members.items() if m.isreg()}
-        tracked = git(self.repo, "ls-files", "-z", SKILL, "LICENSE", "NOTICE").decode().split("\0")[:-1]
+        tracked = git(self.repo, "ls-files", "-z", SKILL, "installer/update-factory", "LICENSE",
+                      "NOTICE").decode().split("\0")[:-1]
         self.assertEqual(sorted(files), sorted(tracked))
         self.assertEqual(files[VERSION], b"1.2.3\n")
         self.assertEqual(files[f"{SKILL}/COMMIT"], f"{self.head()}\n".encode())
