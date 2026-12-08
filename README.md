@@ -123,8 +123,15 @@ To see what updating an installed factory to this version would change, run:
 python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo>
 ```
 
-It prints a JSON plan and writes nothing. Each shipped file is classed by its content as `same`,
-`new`, `replace` (shipped before, not edited), `edited` (with a diff) or `removed`; edited files
+To see the plan for the newest release instead, download it with `fetch_release.py` (see
+[Releasing](#releasing)) and run the installer it printed as `dir`:
+
+```shell
+python3 -I <dir>/installer/install-factory/scripts/install_factory.py update <repo>
+```
+
+Either way, it prints a JSON plan and writes nothing. Each shipped file is classed by its content
+as `same`, `new`, `replace` (shipped before, not edited), `edited` (with a diff) or `removed`; edited files
 that are no longer shipped are listed in `retained`. The plan also lists missing config defaults,
 deny rules and `.gitignore` lines, and shows the project line it found. `blocked_by` lists what
 would stop an update, such as a running job, a symlinked path or an unreadable config.
@@ -308,14 +315,31 @@ A release has two assets and an attestation:
 - The build attestation, which GitHub stores outside the release's assets. It proves that this
   workflow built the archive from a commit on `main`. It says nothing about whether the code is safe.
 
-To verify a downloaded archive:
+To download and verify the newest release, run from a checkout:
 
 ```shell
-shasum -a 256 -c factory-X.Y.Z.tar.gz.sha256
-gh attestation verify factory-X.Y.Z.tar.gz --repo g23polar/factory \
-  --signer-workflow g23polar/factory/.github/workflows/release.yml \
-  --source-ref refs/heads/main
+python3 -I installer/update-factory/scripts/fetch_release.py
 ```
+
+It needs `gh` logged in to github.com, with the `attestation` command. It takes no options. It
+picks the highest `vX.Y.Z` release of `g23polar/factory` that is not a draft or a pre-release,
+downloads it into a fresh temp directory, and prints `{"version", "commit", "dir"}` as JSON, where
+`dir` is the extracted `factory-X.Y.Z` directory. Any failed check exits non-zero and prints no
+directory. It deletes nothing: the temp directory is left for the OS. Each step proves less than it
+may seem:
+
+- **Checksum.** The archive must match its `.sha256` file. This only detects damage.
+- **Attestation.** `gh attestation verify` proves that `release.yml` built the archive on
+  `refs/heads/main` of `g23polar/factory`.
+- **`--source-digest`.** The tag is resolved to its commit through the GitHub API, and the
+  attestation must name that commit.
+- **`VERSION` and `COMMIT`.** After extracting, the archive's `installer/install-factory/VERSION`
+  must equal the tag and its `COMMIT` the tag's commit. This stops an older attested archive from
+  being served under a new tag.
+- Before anything is extracted, every archive member must be a regular file or directory under
+  `factory-X.Y.Z/`, with no duplicate names, at most 2,000 members and 50 MB in all.
+
+None of this proves the code is safe. Anyone who can push to `main` can publish an attested release.
 
 ## Contributing
 

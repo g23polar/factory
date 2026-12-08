@@ -206,7 +206,7 @@ class CheckBumpTest(ReleaseTestCase):
     def test_added_update_factory_fails(self):
         self.tag()
         path = "installer/update-factory/SKILL.md"
-        (self.repo / path).parent.mkdir()
+        (self.repo / path).parent.mkdir(exist_ok=True)
         (self.repo / path).write_text("new\n")
         git(self.repo, "add", "-A")
         generate(self.repo)
@@ -334,7 +334,8 @@ class BuildTest(ReleaseTestCase):
         self.assertEqual({name.split("/")[0] for name in members}, {"factory-1.2.3"})
         self.assertTrue(all(m.isreg() or m.isdir() for m, _ in members.values()))
         files = {name.split("/", 1)[1]: data for name, (m, data) in members.items() if m.isreg()}
-        tracked = git(self.repo, "ls-files", "-z", SKILL, "LICENSE", "NOTICE").decode().split("\0")[:-1]
+        tracked = git(self.repo, "ls-files", "-z", SKILL, "installer/update-factory", "LICENSE",
+                      "NOTICE").decode().split("\0")[:-1]
         self.assertEqual(sorted(files), sorted(tracked))
         self.assertEqual(files[VERSION], b"1.2.3\n")
         self.assertEqual(files[f"{SKILL}/COMMIT"], f"{self.head()}\n".encode())
@@ -343,7 +344,7 @@ class BuildTest(ReleaseTestCase):
 
     def test_update_factory_is_included_when_tracked(self):
         path = "installer/update-factory/SKILL.md"
-        (self.repo / path).parent.mkdir()
+        (self.repo / path).parent.mkdir(exist_ok=True)
         (self.repo / path).write_text("update\n")
         old = self.head()
         commit_all(self.repo)
@@ -357,6 +358,8 @@ class BuildTest(ReleaseTestCase):
         subprocess.run(["shasum", "-a", "256", "-c", self.NAMES[1]], cwd=self.out, check=True, capture_output=True)
 
     def test_symlink_fails(self):
+        git(self.repo, "rm", "-rq", "--cached", "installer/update-factory")
+        (self.repo / "installer/update-factory").rename(self.repo / "update-factory")
         for path in (f"{SKILL}/link", f"{SKILL}/template/factory/bin/link", "installer/update-factory"):
             with self.subTest(path=path):
                 (self.repo / path).symlink_to("SKILL.md")
@@ -370,6 +373,8 @@ class BuildTest(ReleaseTestCase):
         self.assert_refused("120000")
 
     def test_submodule_fails(self):
+        git(self.repo, "rm", "-rq", "--cached", "installer/update-factory")
+        git(self.repo, "commit", "-qm", "no update-factory")
         for path in (f"{SKILL}/sub", "installer/update-factory"):
             with self.subTest(path=path):
                 git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{self.head()},{path}")

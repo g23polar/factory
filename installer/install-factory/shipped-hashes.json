@@ -284,6 +284,14 @@
     "install-factory/tests/test_update.py": [
       "3141f0b23f822568bffad5f09b2097f65e3a0c43003ea59a104a14dcf5819130",
       "6d21c088fffde50952e5ad847d49fb805e7e672ea24f8b818e188ac1b345fe55"
+    ],
+    "update-factory/scripts/fetch_release.py": [
+      "c28f575b96294d76f605775647c6ab182d859fe9173d8ea31dbdc72d9cf25b59",
+      "f3189ab5cc6a84f6b7108e9867916b8c4512ac91ad8eac3fc068a5c377df2faf"
+    ],
+    "update-factory/tests/test_fetch_release.py": [
+      "6979e4e32127849b42d96621a7b31a3742a580e217a90dde9ad47f285879273a",
+      "6f0a17548532a930292fd0b86a7520bd308aed09c8ba3ac50a3a4c39f1e7f5bd"
     ]
   }
 }

@@ -146,7 +146,7 @@ class GeneratorTest(unittest.TestCase):
 
     def test_what_is_listed(self):
         repo = make_repo()
-        (repo / "installer/update-factory").mkdir()
+        (repo / "installer/update-factory").mkdir(exist_ok=True)
         for name in ("SKILL.md", "VERSION", "CHANGELOG.md", "untracked.md"):
             (repo / "installer/update-factory" / name).write_text(f"{name}\n")
         git(repo, "add", "installer/update-factory/SKILL.md", "installer/update-factory/VERSION",
