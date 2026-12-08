@@ -2,6 +2,13 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.3.0
+
+### The installer
+- `/update-factory` skill (`installer/update-factory/SKILL.md`): fetches and verifies the newest release, runs its update plan, says the repo is already on that version when nothing would change, and otherwise asks about each edited file and applies the answers.
+- The update plan has `up_to_date`: true when both records are at the release's version and an apply would change nothing.
+- Kept edits are remembered: an update records the release content each kept file declined (`declined` in the records). The next plan classes such a file `kept`, with no question, until it or the release's content changes. A `kept` file may still be answered `replace`.
+
 ## 3.2.0
 
 ### The installer

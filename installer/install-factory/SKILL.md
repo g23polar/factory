@@ -144,8 +144,9 @@ Every install writes two records. Both hold `format`, `version`, `commit`, `inst
 `files` (path → SHA-256 of the bytes as installed) and `edited`:
 
 - `factory/install.json` is **committed**. Its `files` are `factory/bin/*`, `factory/tests/*.py`,
-  `factory/dashboard.html` and the AGENTS.md section (`AGENTS.md#software-factory`). It also has
-  the rtk status, `rtk`: `absent`, `declined`, `wired` or `already-global`; `wired` adds
+  `factory/dashboard.html` and the AGENTS.md section (`AGENTS.md#software-factory`). `declined`
+  maps each path an update kept (in `edited`) to the hash of the release content it declined. It
+  also has the rtk status, `rtk`: `absent`, `declined`, `wired` or `already-global`; `wired` adds
   `rtk_path` and `rtk_version`. `edited` names the AGENTS.md section when the install kept an
   existing one that was never shipped. `mode` is the install mode, `committed` or `local-only`
   (in local-only mode this record is excluded, not committed). A record without `mode` is from
@@ -175,6 +176,9 @@ nothing.
   - `same`: the release's content and mode
   - `new`: not installed
   - `replace`: content that was shipped before, not edited
+  - `kept`: an edit the last update kept: a record lists it in `edited`, its content still has
+    the recorded hash, and the release's content is still the one recorded in `declined`. It needs
+    no answer and stays as it is.
   - `edited`: anything else, including a file deleted since the install; has a `diff` to the
     release's content (`null` above 1 MB)
   - `removed`: no longer shipped, not edited
@@ -198,6 +202,10 @@ nothing.
   `bad-json`, `bad-version`, `newer-version`, `job-running`, `bad-job`, `agents-section`,
   `interrupted-apply` (an apply was killed: run `--rollback`). Apply also refuses with `job-locked`
   when a `factory/bin/job` process holds a job's lock.
+- `up_to_date`: true when nothing is blocked, both records are at the release's version and an
+  apply would change nothing (every file and the AGENTS.md section `same` or `kept`, no config,
+  deny-rule, ignore-line or migration to add). Tell the user the repo is already on that version
+  and stop.
 - `plan_id`: a hash of the release, the mode and every file an update could touch; `null` when
   blocked.
 
@@ -219,14 +227,17 @@ and apply them:
 python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo> --apply <scratchpad>/answers.json
 ```
 
-- `files` needs exactly one answer, `keep` or `replace`, for every `edited` path, and nothing else.
+- `files` needs exactly one answer, `keep` or `replace`, for every `edited` path. A `kept` path may
+  have one too (`replace` takes the release's content after all); nothing else may.
   The AGENTS.md section's key is `AGENTS.md#software-factory`.
 - `project_line` is required when `intake.md` is written (`new`, `replace`, or `edited` answered
   `replace`). Show the user the line the plan found and confirm it: nothing is carried forward
   unconfirmed. Otherwise it is checked and ignored.
 - Apply makes the plan again and refuses when its `plan_id` differs, so make the plan just before.
   `new` and `replace` files are written, `removed` ones deleted, `edited` ones follow their answer,
-  `retained` and `same` ones are left alone. Only the missing config defaults, deny rules and
+  `kept` ones stay unless answered `replace`, `retained` and `same` ones are left alone. Each kept
+  file is recorded in `edited` and `declined`, so the next update classes it `kept` until it or
+  the release's content changes. Only the missing config defaults, deny rules and
   ignore lines are added: to `.gitignore` in committed mode, to `.git/info/exclude` in local-only
   mode. The committed record gets the resolved `mode`, so a detected mode is recorded. `checks.sh`,
   `factory/jobs/`, hooks and the rtk settings are kept.

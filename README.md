@@ -128,6 +128,10 @@ The records describe an install. They authorise nothing: an agent or a commit ca
 
 ### Update
 
+The `/update-factory` skill does the whole update: it fetches and verifies the newest release, runs
+its plan, says the repo is already on that version when nothing would change, and otherwise asks
+about each edited file and applies the answers. The steps below are what it runs.
+
 To see what updating an installed factory to this version would change, run:
 
 ```shell
@@ -142,10 +146,12 @@ python3 -I <dir>/installer/install-factory/scripts/install_factory.py update <re
 ```
 
 Either way, it prints a JSON plan and writes nothing. Each shipped file is classed by its content
-as `same`, `new`, `replace` (shipped before, not edited), `edited` (with a diff) or `removed`; edited files
+as `same`, `new`, `replace` (shipped before, not edited), `kept` (an edit kept at an earlier update,
+and neither it nor the release changed since), `edited` (with a diff) or `removed`; edited files
 that are no longer shipped are listed in `retained`. The plan also lists missing config defaults,
 deny rules and ignore lines, and shows the project line it found. `blocked_by` lists what
 would stop an update, such as a running job, a symlinked path or an unreadable config.
+`up_to_date` is true when the repo is on this release and an apply would change nothing.
 
 The plan shows the install mode in `mode`, and where it came from in `mode_source`: `record` when
 `factory/install.json` has a `mode`, else `detected`. An install with no recorded mode is detected
@@ -155,7 +161,10 @@ about the mode and never switches it. In committed mode, missing ignore lines ar
 `gitignore`; in local-only mode, they are listed in `exclude` and go to `.git/info/exclude`.
 
 To apply it, answer `keep` or `replace` for every `edited` file (the AGENTS.md section is
-`AGENTS.md#software-factory`) and pass the answers with the plan's `plan_id`:
+`AGENTS.md#software-factory`) and pass the answers with the plan's `plan_id`. A `kept` file needs
+no answer (`replace` takes the release's content after all). The records remember the release
+content each kept file declined, so a kept edit is asked about again only when it or the release's
+content changes:
 
 ```shell
 python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo> --apply answers.json

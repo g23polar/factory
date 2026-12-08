@@ -26,10 +26,12 @@ files, config.json and checks.sh and keeps factory/jobs/ (job state). Use update
 
   install_factory.py update  <repo>
       Read-only. Prints JSON: the plan for updating the installed factory to this release.
+      up_to_date is true when the repo is on this release and an apply would change nothing.
       Exits 0 whenever it prints a plan; a plan that can't be applied says why in blocked_by.
 
   install_factory.py update  <repo> --apply <answers.json>
-      Applies the plan. The answers file holds an answer for every edited file of the plan:
+      Applies the plan. The answers file holds an answer for every edited file of the plan
+      (a kept file may have one too: replace takes the release's content):
         {
           "plan_id":      str,                                   # the plan's plan_id
           "files":        {path: "keep" | "replace", ...},       # the section is AGENTS.md#software-factory
@@ -1065,6 +1067,9 @@ def check_record(record):
     files, commit, migrations = record.get("files", {}), record.get("commit"), record.get("migrations", [])
     require_type("files", isinstance(files, dict) and is_string_list(list(files.values())))
     require_type("edited", is_string_list(record.get("edited", [])))
+    declined = record.get("declined", {})
+    require_type("declined", isinstance(declined, dict) and all(
+        isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in declined.values()))
     require_type("project_line", isinstance(record.get("project_line", ""), str))
     require_type("commit", commit is None or isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit))
     require_type("migrations", isinstance(migrations, list) and all(type(n) is int for n in migrations))
@@ -1165,6 +1170,16 @@ def edited_reason(path, digest, records):
     return "edited since install" if any(h != digest for h in recorded) else "not shipped content"
 
 
+def still_kept(path, digest, release_digest, records):
+    """True when the last update kept this path's edit over the release content it still ships, and the
+    file is unchanged since: a record lists it in `edited`, with this digest and this declined release."""
+    return any(path in record.get("edited", []) and record.get("files", {}).get(path) == digest
+               and record.get("declined", {}).get(path) == release_digest for record in records)
+
+
+KEPT_REASON = "kept at the last update; neither it nor the release changed since"
+
+
 def plan_file(path, state, file, shipped, records):
     """(class, reason) of a shipped path. file is None when no release content can be installed yet."""
     if state is None:
@@ -1173,6 +1188,8 @@ def plan_file(path, state, file, shipped, records):
         return "new", "not installed"
     if file is not None and state.digest == sha256(file.data) and state.mode == file.mode:
         return "same", "release content and mode"
+    if file is not None and still_kept(path, state.digest, sha256(file.data), records):
+        return "kept", KEPT_REASON
     if shipped:
         return "replace", "shipped content, not edited"
     return "edited", edited_reason(path, state.digest, records)
@@ -1219,6 +1236,8 @@ def plan_agents_section(files, state, release, records):
     large = len(data) > MAX_FILE
     if section == release.section and not large:
         return {"class": "same", "reason": "release content"}
+    if not large and still_kept(AGENTS_SECTION, sha256(section), sha256(release.section), records):
+        return {"class": "kept", "reason": KEPT_REASON}
     if not large and is_shipped(AGENTS_SECTION, section, release.known):
         return {"class": "replace", "reason": "shipped content, not edited"}
     return {"class": "edited", "reason": edited_reason(AGENTS_SECTION, sha256(section), records),
@@ -1318,6 +1337,19 @@ def resolve_mode(repo, committed, exclude):
     return "committed", "detected"
 
 
+def is_up_to_date(plan):
+    """True when both records are at the release's version and an apply would change nothing."""
+    version = plan["release"]["version"]
+    config = plan["config"] or {}
+    section = plan["agents_section"]
+    return not plan["blocked_by"] \
+        and all(side["version"] == version for side in plan["installed"].values()) \
+        and all(item["class"] in ("same", "kept") for item in plan["files"]) \
+        and (section is None or section["class"] in ("same", "kept")) \
+        and not any(config.values()) \
+        and not (plan["deny_rules"] or plan["gitignore"] or plan["exclude"] or plan["migrations"])
+
+
 def update_plan(repo, release, found=None):
     """The plan JSON. found, when given, receives what apply needs: the states and JSON values read."""
     files = RepoFiles(repo)
@@ -1327,7 +1359,7 @@ def update_plan(repo, release, found=None):
             "changelog": [], "files": [], "config": None, "deny_rules": [], "gitignore": [], "exclude": [],
             "agents_section": None, "migrations": [],
             "project_line": {"line": None, "source": None}, "needs_project_line": True, "retained": [],
-            "blocked_by": files.blocked}
+            "up_to_date": False, "blocked_by": files.blocked}
     refusal = repo_refusal(repo)
     if refusal:
         files.block(*refusal)
@@ -1392,6 +1424,7 @@ def update_plan(repo, release, found=None):
     plan["migrations"] = [{"number": m.number, "description": m.description, "files": list(m.files)}
                           for m in MIGRATIONS if m.number not in applied]
 
+    plan["up_to_date"] = is_up_to_date(plan)
     if not files.blocked:
         plan["plan_id"] = canonical_digest([release.digest, mode, {path: state and [state.mode, state.digest]
                                                                    for path, state in states.items()}])
@@ -1579,15 +1612,16 @@ def read_answers(path, keys=ANSWER_KEYS):
     return answers
 
 
-def check_answers(answers, plan, edited):
+def check_answers(answers, plan, edited, kept=frozenset()):
+    """edited paths need an answer; kept paths may have one (replace takes the release after all)."""
     reasons = []
     if answers["plan_id"] != plan["plan_id"]:
         reasons.append(("stale-plan", "plan_id", "differs from the plan now: make the plan again"))
     for path in sorted(edited - set(answers["files"])):
         reasons.append(("missing-answer", path, "edited: answer keep or replace"))
     for path, value in sorted(answers["files"].items()):
-        if path not in edited:
-            reasons.append(("unknown-path", shown(path), "not an edited path of the plan"))
+        if path not in edited and path not in kept:
+            reasons.append(("unknown-path", shown(path), "not an edited or kept path of the plan"))
         elif value not in ("keep", "replace"):
             reasons.append(("bad-answer", path, "the answer must be keep or replace"))
     if "project_line" in answers and not valid_project_line(answers["project_line"]):
@@ -1645,15 +1679,18 @@ def plan_changes(repo, release, plan, found, answers, updated_at):
     states, values = found["states"], found["values"]
     section = plan["agents_section"]
     edited = {item["path"] for item in plan["files"] if item["class"] == "edited"}
+    kept_now = {item["path"] for item in plan["files"] if item["class"] == "kept"}
     if section["class"] == "edited":
         edited.add(AGENTS_SECTION)
-    check_answers(answers, plan, edited)
+    elif section["class"] == "kept":
+        kept_now.add(AGENTS_SECTION)
+    check_answers(answers, plan, edited, kept_now)
 
     def replaced(path):
         return answers["files"].get(path) == "replace"
 
     intake = next((item["class"] for item in plan["files"] if item["path"] == INTAKE), None)
-    writes_intake = intake in ("new", "replace") or intake == "edited" and replaced(INTAKE)
+    writes_intake = intake in ("new", "replace") or intake in ("edited", "kept") and replaced(INTAKE)
     if writes_intake and "project_line" not in answers:
         raise Refusal([("needs-project-line", INTAKE, "intake.md is written: the answers need a project_line")])
     line = answers["project_line"] if writes_intake else plan["project_line"]["line"]
@@ -1665,17 +1702,17 @@ def plan_changes(repo, release, plan, found, answers, updated_at):
         path, cls = item["path"], item["class"]
         if cls == "removed":
             target[path], actions[path] = None, "deleted"
-        elif cls in ("new", "replace") or cls == "edited" and replaced(path):
+        elif cls in ("new", "replace") or cls in ("edited", "kept") and replaced(path):
             target[path], actions[path] = Change(shipped[path].data, shipped[path].mode), "written"
-        elif cls == "edited":
+        elif cls in ("edited", "kept"):
             actions[path] = "kept"
     agents = states["AGENTS.md"]
-    if section["class"] in ("new", "replace") or section["class"] == "edited" and replaced(AGENTS_SECTION):
+    if section["class"] in ("new", "replace") or section["class"] in ("edited", "kept") and replaced(AGENTS_SECTION):
         target["AGENTS.md"] = Change(new_agents_md(repo, agents and agents.data, release),
                                      agents.mode if agents else 0o644)
         agents_action = "written"
     else:
-        agents_action = "kept" if section["class"] == "edited" else "same"
+        agents_action = "kept" if section["class"] in ("edited", "kept") else "same"
 
     config = values[CONFIG]
     added = plan["config"]
@@ -1736,6 +1773,11 @@ def plan_changes(repo, release, plan, found, answers, updated_at):
             hashes[AGENTS_SECTION] = sha256(agents_now)
         value["files"] = dict(sorted(hashes.items()))
         value["edited"] = sorted(path for path in kept if path in hashes)
+        declined = {path: sha256(shipped[path].data) for path in value["edited"] if path in shipped}
+        if AGENTS_SECTION in value["edited"]:
+            declined[AGENTS_SECTION] = sha256(release.section)
+        if declined:
+            value["declined"] = dict(sorted(declined.items()))
         if scope == "committed":
             value["migrations"] = old.get("migrations", []) + migrations
         return value

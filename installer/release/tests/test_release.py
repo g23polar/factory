@@ -343,7 +343,7 @@ class BuildTest(ReleaseTestCase):
         self.assertTrue(members[f"factory-1.2.3/{JOB}"][0].mode & 0o100)
 
     def test_update_factory_is_included_when_tracked(self):
-        path = "installer/update-factory/SKILL.md"
+        path = "installer/update-factory/NEW.md"
         (self.repo / path).parent.mkdir(exist_ok=True)
         (self.repo / path).write_text("update\n")
         old = self.head()

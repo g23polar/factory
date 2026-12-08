@@ -45,7 +45,7 @@ ANSWERS = {"checks": [{"label": "smoke", "cmd": "test -f README.md", "limit": 60
 EXCLUDE = ".git/info/exclude"
 KEYS = {"plan_id", "installed", "release", "mode", "mode_source", "changelog", "files", "config", "deny_rules",
         "gitignore", "exclude", "agents_section", "migrations", "project_line", "needs_project_line", "retained",
-        "blocked_by"}
+        "up_to_date", "blocked_by"}
 
 OPENED = None  # a list while opened_paths() records
 WRITING = None  # a list while opened_for_writing() records
@@ -1314,20 +1314,53 @@ class ApplyClassesTest(unittest.TestCase):
             self.assertEqual(apply(repo, answers_for(repo, mod, {"factory/tests/test_later.py": answer}), mod)[0], 0)
             self.assertEqual((repo / "factory/tests/test_later.py").read_bytes(), expected)
 
-    def test_kept_files_are_recorded_and_asked_again(self):
+    def test_kept_files_are_recorded_and_not_asked_again(self):
         repo = installed_repo()
         mod = newer(files={JOB: b"new\n", "claude-agents/builder.md": b"newer\n"})
         for path in (JOB, ".claude/agents/builder.md"):
             write(repo, path, "ours\n")
         self.assertEqual(apply(repo, answers_for(repo, mod), mod)[0], 0)
-        for record, path in ((COMMITTED, JOB), (LOCAL, ".claude/agents/builder.md")):
+        for record, path, release in ((COMMITTED, JOB, b"new\n"), (LOCAL, ".claude/agents/builder.md", b"newer\n")):
             value = json.loads((repo / record).read_text())
             self.assertEqual(value["edited"], [path])
             self.assertEqual(value["files"][path], MOD.sha256(b"ours\n"))
+            self.assertEqual(value["declined"], {path: MOD.sha256(release)})
             self.assertEqual(value["version"], NEXT_MINOR)
         plan = make_plan(repo, mod)
-        self.assertEqual(edited_paths(plan), {JOB, ".claude/agents/builder.md"})
-        self.assertEqual(entry(plan, JOB)["reason"], "not shipped content")
+        self.assertEqual(edited_paths(plan), set())
+        self.assertEqual(entry(plan, JOB)["class"], "kept")
+        self.assertEqual(entry(plan, ".claude/agents/builder.md")["class"], "kept")
+        self.assertTrue(plan["up_to_date"])
+
+    def test_kept_file_is_asked_again_when_it_or_the_release_changes(self):
+        repo = installed_repo()
+        mod = newer(files={JOB: b"new\n"})
+        write(repo, JOB, "ours\n")
+        self.assertEqual(apply(repo, answers_for(repo, mod), mod)[0], 0)
+        later = newer(files={JOB: b"newer still\n"})
+        self.assertEqual(entry(make_plan(repo, later), JOB)["class"], "edited")
+        write(repo, JOB, "ours, changed\n")
+        self.assertEqual(entry(make_plan(repo, mod), JOB)["class"], "edited")
+
+    def test_kept_file_can_still_be_replaced(self):
+        repo = installed_repo()
+        mod = newer(files={JOB: b"new\n"})
+        write(repo, JOB, "ours\n")
+        self.assertEqual(apply(repo, answers_for(repo, mod), mod)[0], 0)
+        self.assertEqual(answers_for(repo, mod)["files"], {})
+        code, result, _ = apply(repo, answers_for(repo, mod, {JOB: "replace"}), mod)
+        self.assertEqual((code, result["files"][JOB]), (0, "written"))
+        self.assertEqual((repo / JOB).read_bytes(), b"new\n")
+        value = json.loads((repo / COMMITTED).read_text())
+        self.assertEqual((value["edited"], "declined" in value), ([], False))
+        self.assertEqual(entry(make_plan(repo, mod), JOB)["class"], "same")
+
+    def test_up_to_date(self):
+        repo = installed_repo()
+        self.assertTrue(make_plan(repo)["up_to_date"])
+        self.assertFalse(make_plan(repo, newer(files={JOB: b"new\n"}))["up_to_date"])
+        write(repo, JOB, "ours\n")
+        self.assertFalse(make_plan(repo)["up_to_date"])
 
 
 class ApplyPreservesTest(unittest.TestCase):
@@ -1727,7 +1760,8 @@ class ApplyIdempotentTest(unittest.TestCase):
         write(repo, "factory/jobs/1-a/job.json", '{"stage": "merged"}')
         before = snapshot(repo)
         answers = answers_for(repo, mod)
-        self.assertEqual(answers["files"], {"factory/bin/gate": "keep"})
+        self.assertEqual(answers["files"], {})
+        self.assertEqual(entry(make_plan(repo, mod), "factory/bin/gate")["class"], "kept")
         with opened_for_writing() as writing:
             make_plan(repo, mod)
             code, result, _ = apply(repo, answers, mod)
