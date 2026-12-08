@@ -81,13 +81,23 @@ your stack. It then asks a few questions, one at a time, and writes the factory 
 repo. Finally it runs the factory's own policy tests to verify the install. Nothing is
 committed or pushed for you.
 
-Then commit the parts that are meant to be shared:
+The last question picks one of two modes:
 
-```shell
-git add factory AGENTS.md .gitignore
-git commit -m "Add software factory"
-git push
-```
+- **Committed** (the default). The factory is part of the repo: the installer adds its ignore
+  lines to `.gitignore`, and you commit the parts that are meant to be shared:
+
+  ```shell
+  git add factory AGENTS.md .gitignore
+  git commit -m "Add software factory"
+  git push
+  ```
+
+- **Local-only.** The factory stays on your machine, for a repo you share with people who don't
+  use it. The installer writes its ignore lines, plus `/factory/` and `/AGENTS.md`, to
+  `.git/info/exclude` and never touches `.gitignore`. There is nothing to commit. If `AGENTS.md`
+  is already tracked, an exclude line can't hide it: the installer still adds its section and
+  warns you that the change shows in `git status`. Local-only needs `.git` to be a directory, so
+  run it on a main checkout, not a submodule or a linked worktree.
 
 Restart Claude Code in an Orca terminal on the repo's main checkout, label an issue
 `factory`, and run:
@@ -106,8 +116,9 @@ The installer has a version (`installer/install-factory/VERSION`) and, when it c
 commit it came from: stamped in a release archive, or HEAD of a clean checkout. A plain copy
 records the commit as `null`. Each install writes two records:
 
-- `factory/install.json` is committed. It holds the version, commit, install date, rtk status,
-  and a SHA-256 hash of each installed file under `factory/` and of the `AGENTS.md` section.
+- `factory/install.json` is committed (or excluded, in local-only mode). It holds the version,
+  commit, install date, rtk status, the install mode (`mode`: `committed` or `local-only`), and a
+  SHA-256 hash of each installed file under `factory/` and of the `AGENTS.md` section.
 - `.claude/factory-install.json` is local to your machine. It holds the version, commit, install
   date, project line, and a hash of each installed agent and skill under `.claude/`.
 
@@ -133,8 +144,15 @@ python3 -I <dir>/installer/install-factory/scripts/install_factory.py update <re
 Either way, it prints a JSON plan and writes nothing. Each shipped file is classed by its content
 as `same`, `new`, `replace` (shipped before, not edited), `edited` (with a diff) or `removed`; edited files
 that are no longer shipped are listed in `retained`. The plan also lists missing config defaults,
-deny rules and `.gitignore` lines, and shows the project line it found. `blocked_by` lists what
+deny rules and ignore lines, and shows the project line it found. `blocked_by` lists what
 would stop an update, such as a running job, a symlinked path or an unreadable config.
+
+The plan shows the install mode in `mode`, and where it came from in `mode_source`: `record` when
+`factory/install.json` has a `mode`, else `detected`. An install with no recorded mode is detected
+as local-only when nothing under `factory/` is tracked and `.git/info/exclude` has a `/factory/`
+line (or `/factory`, `factory/`, `factory`); anything else is committed. The update never asks
+about the mode and never switches it. In committed mode, missing ignore lines are listed in
+`gitignore`; in local-only mode, they are listed in `exclude` and go to `.git/info/exclude`.
 
 To apply it, answer `keep` or `replace` for every `edited` file (the AGENTS.md section is
 `AGENTS.md#software-factory`) and pass the answers with the plan's `plan_id`:
@@ -151,14 +169,21 @@ when the rollback left a file that something else had changed. Nothing is commit
 the update before the next job, because job worktrees start from `origin/<base>`. If an apply is
 killed, `update <repo> --rollback` restores its backup.
 
+In local-only mode, apply adds the missing lines to `.git/info/exclude` (backed up and rolled back like
+every other file), records the mode, and prints no `git add` line or push note: there is nothing to
+commit. Known trade-off: the gate's protected paths only cover files that exist on the job's branch.
+With a local-only factory they don't, so a job branch could add a file such as `factory/bin/*` or
+`factory/config.json` without the gate noticing.
+
 `install` refuses an existing `factory/` and points to this update. `install --force` still works,
 but it rewrites `config.json` and `checks.sh` from your answers.
 
 ### Update the skills
 
 `update-skills` refreshes your copies of the two installer skills, `<skills-dir>/install-factory/`
-and `<skills-dir>/update-factory/`, to a release. It touches nothing else in the skills directory.
-Run it from a downloaded release (see [Releasing](#releasing)):
+and `<skills-dir>/update-factory/`, to a release. It touches nothing else in the skills directory
+and never reads or writes a repository, so it works the same whether your factories are committed or
+local-only. Run it from a downloaded release (see [Releasing](#releasing)):
 
 ```shell
 python3 -I <dir>/installer/install-factory/scripts/install_factory.py update-skills ~/.claude/skills

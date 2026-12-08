@@ -137,7 +137,8 @@ class RecordsTest(unittest.TestCase):
     def test_top_level_keys_and_values(self):
         keys = {"format", "version", "commit", "installed_at", "files", "edited"}
         rtk = {"rtk", "rtk_path", "rtk_version"} if self.committed["rtk"] == "wired" else {"rtk"}
-        self.assertEqual(set(self.committed), keys | rtk)
+        self.assertEqual(set(self.committed), keys | rtk | {"mode"})
+        self.assertEqual(self.committed["mode"], "committed")
         self.assertEqual(set(self.local), keys | {"project_line"})
         for record in (self.committed, self.local):
             self.assertEqual(record["format"], 1)

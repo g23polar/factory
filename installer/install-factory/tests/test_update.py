@@ -42,8 +42,10 @@ COMMITTED = "factory/install.json"
 LOCAL = ".claude/factory-install.json"
 LINE = "A tiny test project."
 ANSWERS = {"checks": [{"label": "smoke", "cmd": "test -f README.md", "limit": 60}], "project_line": LINE}
-KEYS = {"plan_id", "installed", "release", "changelog", "files", "config", "deny_rules", "gitignore",
-        "agents_section", "migrations", "project_line", "needs_project_line", "retained", "blocked_by"}
+EXCLUDE = ".git/info/exclude"
+KEYS = {"plan_id", "installed", "release", "mode", "mode_source", "changelog", "files", "config", "deny_rules",
+        "gitignore", "exclude", "agents_section", "migrations", "project_line", "needs_project_line", "retained",
+        "blocked_by"}
 
 OPENED = None  # a list while opened_paths() records
 WRITING = None  # a list while opened_for_writing() records
@@ -365,7 +367,7 @@ class ConfigTest(unittest.TestCase):
     def test_fresh_install_lists_nothing(self):
         plan = make_plan(installed_repo())
         self.assertEqual(plan["config"], {"add": {}, "add_prices": {}, "add_protected_paths": []})
-        self.assertEqual((plan["deny_rules"], plan["gitignore"]), ([], []))
+        self.assertEqual((plan["deny_rules"], plan["gitignore"], plan["exclude"]), ([], [], []))
 
     def test_only_missing_defaults_are_listed(self):
         repo = installed_repo()
@@ -433,7 +435,7 @@ class PlanIdTest(unittest.TestCase):
         mod = newer(files={"factory/tests/test_notify.py": None})
         first = make_plan(repo, mod)["plan_id"]
         for path in (JOB, "factory/tests/test_notify.py", ".claude/skills/factory/SKILL.md", INTAKE, "AGENTS.md",
-                     ".gitignore", CONFIG, SETTINGS, COMMITTED, LOCAL):
+                     ".gitignore", EXCLUDE, CONFIG, SETTINGS, COMMITTED, LOCAL):
             with self.subTest(path=path):
                 file = repo / path
                 data, mode = file.read_bytes(), stat.S_IMODE(file.stat().st_mode)
@@ -460,6 +462,94 @@ class PlanIdTest(unittest.TestCase):
                   list_templates=False))]
         self.assertEqual(len(set(ids)), len(ids))
         self.assertEqual(make_plan(repo, newer(VERSION, list_templates=False))["plan_id"], ids[0])
+
+
+def drop_mode(repo):
+    data = json.loads((repo / COMMITTED).read_text())
+    del data["mode"]
+    (repo / COMMITTED).write_text(json.dumps(data, indent=2) + "\n")
+
+
+def mode(plan):
+    return plan["mode"], plan["mode_source"]
+
+
+class ModeTest(unittest.TestCase):
+    def test_from_the_record(self):
+        repo = installed_repo(local_only=True)
+        self.assertEqual(mode(make_plan(repo)), ("local-only", "record"))
+        edit_json(repo, COMMITTED, mode="committed")  # untracked and excluded, but the record decides
+        self.assertEqual(mode(make_plan(repo)), ("committed", "record"))
+        self.assertEqual(mode(make_plan(installed_repo())), ("committed", "record"))
+
+    def test_detected_without_a_recorded_mode(self):
+        repo = installed_repo(local_only=True)
+        drop_mode(repo)
+        self.assertEqual(mode(make_plan(repo)), ("local-only", "detected"))
+        exclude = (repo / EXCLUDE).read_text()
+        for line in ("/factory", "factory/", "  factory  "):
+            with self.subTest(line=line):
+                (repo / EXCLUDE).write_text(exclude.replace("/factory/\n", line + "\n"))
+                self.assertEqual(mode(make_plan(repo)), ("local-only", "detected"))
+        for line in ("/factory/*", "#/factory/", "/factory/jobs/"):
+            with self.subTest(line=line):
+                (repo / EXCLUDE).write_text(exclude.replace("/factory/\n", line + "\n"))
+                self.assertEqual(mode(make_plan(repo)), ("committed", "detected"))
+        (repo / EXCLUDE).write_text(exclude)
+        git(repo, "add", "-f", CONFIG)
+        self.assertEqual(mode(make_plan(repo)), ("committed", "detected"))
+
+    def test_untracked_but_not_excluded_is_committed(self):
+        repo = installed_repo()
+        drop_mode(repo)
+        self.assertEqual(mode(make_plan(repo)), ("committed", "detected"))
+        (repo / EXCLUDE).unlink()
+        self.assertEqual(mode(make_plan(repo)), ("committed", "detected"))
+
+    def test_ignore_lines_follow_the_mode(self):
+        repo = installed_repo(local_only=True)
+        exclude = (repo / EXCLUDE).read_text()
+        (repo / EXCLUDE).write_text(exclude.replace("/AGENTS.md\n", "").replace("CLAUDE.md\n", ""))
+        plan = make_plan(repo)
+        self.assertEqual((plan["exclude"], plan["gitignore"]), (["CLAUDE.md", "/AGENTS.md"], []))
+        (repo / EXCLUDE).unlink()
+        self.assertEqual(make_plan(repo)["exclude"], MOD.GITIGNORE_LINES + ["/factory/", "/AGENTS.md"])
+        repo = installed_repo()
+        (repo / ".gitignore").write_text(".claude\n")
+        (repo / EXCLUDE).write_text("")
+        plan = make_plan(repo)
+        self.assertEqual((plan["exclude"], plan["gitignore"]), ([], MOD.GITIGNORE_LINES[1:]))
+
+    def test_the_mode_changes_the_plan_id(self):
+        repo = installed_repo(local_only=True)
+        drop_mode(repo)
+        first = make_plan(repo)["plan_id"]
+        git(repo, "add", "-f", CONFIG)
+        plan = make_plan(repo)
+        self.assertEqual(mode(plan), ("committed", "detected"))
+        self.assertNotEqual(plan["plan_id"], first)
+
+    def test_a_git_file_blocks_only_local_only(self):
+        for kind in ("file", "symlink"):
+            with self.subTest(kind=kind):
+                repo, outside = installed_repo(), scratch() / "repo.git"
+                if kind == "file":
+                    git(repo, "init", "-q", f"--separate-git-dir={outside}")
+                else:
+                    os.rename(repo / ".git", outside)
+                    os.symlink(outside, repo / ".git")
+                with opened_paths() as opened:
+                    plan = make_plan(repo)
+                self.assertEqual((blocked(plan), mode(plan)), ([], ("committed", "record")))
+                self.assertFalse([p for p in opened if p.endswith("/info/exclude")])
+                drop_mode(repo)
+                self.assertEqual((blocked(make_plan(repo)), mode(make_plan(repo))), ([], ("committed", "detected")))
+                edit_json(repo, COMMITTED, mode="local-only")
+                plan = make_plan(repo)
+                self.assertEqual((blocked(plan), mode(plan)), ([("bad-path", ".git")], ("local-only", "record")))
+
+    def test_a_blocked_repo_has_no_mode(self):
+        self.assertEqual(mode(make_plan(make_repo())), (None, None))
 
 
 class JobsTest(unittest.TestCase):
@@ -615,7 +705,7 @@ class PathsTest(unittest.TestCase):
     def test_symlinks_are_named_once_and_never_followed(self):
         for rel in ("factory", "factory/bin", ".claude", ".claude/agents", JOB, "AGENTS.md", ".gitignore",
                     "factory/jobs", "factory/jobs/1-a", "factory/jobs/1-a/job.json", ".claude/factory-backups",
-                    ".claude/agent-usage.md", CONFIG, SETTINGS, COMMITTED, LOCAL):
+                    ".claude/agent-usage.md", CONFIG, SETTINGS, COMMITTED, LOCAL, ".git/info", EXCLUDE):
             with self.subTest(path=rel):
                 repo, outside = self.link(rel)
                 before = snapshot(outside, repo)
@@ -734,7 +824,8 @@ class RecordsTest(unittest.TestCase):
         }
         for values in ({"format": 2}, {"format": True}, {"format": None}, {"files": []}, {"files": {"a": 1}},
                        {"edited": {}}, {"edited": [1]}, {"project_line": 1}, {"commit": "abc"}, {"commit": "A" * 40},
-                       {"migrations": {}}, {"migrations": [True]}, {"migrations": ["1"]}):
+                       {"migrations": {}}, {"migrations": [True]}, {"migrations": ["1"]}, {"mode": "local"},
+                       {"mode": None}, {"mode": ["committed"]}):
             for path in (COMMITTED, LOCAL):
                 cases[path].append(json.dumps({"format": 1, "version": "3.0.0", "commit": None, **values}))
         cases[COMMITTED].append('{"version": "3.0.0"}')
@@ -1294,8 +1385,9 @@ class ApplyPreservesTest(unittest.TestCase):
         mod = newer(files={JOB: b"new\n", "claude-agents/builder.md": b"newer\n"})
         self.assertEqual(apply(repo, answers_for(repo, mod), mod)[0], 0)
         committed, local = (json.loads((repo / path).read_text()) for path in (COMMITTED, LOCAL))
-        self.assertEqual(list(committed), ["format", "version", "commit", "installed_at", "rtk", "updated_at",
+        self.assertEqual(list(committed), ["format", "version", "commit", "installed_at", "rtk", "mode", "updated_at",
                                            "files", "edited", "migrations"])
+        self.assertEqual(committed["mode"], "committed")
         self.assertEqual(list(local), ["format", "version", "commit", "installed_at", "updated_at", "project_line",
                                        "files", "edited"])
         self.assertRegex(committed["updated_at"], r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
@@ -1930,6 +2022,7 @@ class ApplyOutputTest(unittest.TestCase):
         self.assertEqual(committed, [".gitignore", "AGENTS.md", JOB, CONFIG, COMMITTED,
                                      "factory/tests/test_notify.py"])
         self.assertIn("origin/main", result["push_note"])
+        self.assertEqual((result["mode"], result["exclude"]), ("committed", []))
         self.assertIn("committed", result["uncommitted"])
         self.assertEqual(result["verify"], OK)
         status = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True).stdout
@@ -1938,6 +2031,84 @@ class ApplyOutputTest(unittest.TestCase):
         git(repo, *result["git_add"].split()[1:])
         edit_json(repo, CONFIG, base_branch="trunk")
         self.assertIn("origin/trunk", apply(repo, answers_for(repo, mod), mod)[1]["push_note"])
+
+
+class ApplyLocalOnlyTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = newer(files={JOB: b"new\n"})
+
+    def local_repo(self):
+        """A local-only install with no recorded mode and a missing exclude line, as a hand-made one may be."""
+        repo = installed_repo(local_only=True)
+        drop_mode(repo)
+        (repo / EXCLUDE).write_text((repo / EXCLUDE).read_text().replace("/AGENTS.md\n", ""))
+        return repo
+
+    def status(self, repo):
+        return subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True).stdout
+
+    def test_apply(self):
+        repo = self.local_repo()
+        exclude = (repo / EXCLUDE).read_bytes()
+        code, result, _ = apply(repo, answers_for(repo, self.mod), self.mod)
+        self.assertEqual(code, 0)
+        self.assertEqual((result["mode"], result["exclude"], result["gitignore"]), ("local-only", ["/AGENTS.md"], []))
+        self.assertEqual((result["git_add"], result["push_note"]), (None, None))
+        self.assertEqual((repo / EXCLUDE).read_bytes(), exclude + b"/AGENTS.md\n")
+        self.assertFalse((repo / ".gitignore").exists())
+        self.assertEqual(json.loads((repo / COMMITTED).read_text())["mode"], "local-only")
+        self.assertEqual((repo / JOB).read_bytes(), b"new\n")
+        self.assertEqual(self.status(repo), "")
+        self.assertEqual(mode(make_plan(repo, self.mod)), ("local-only", "record"))
+
+    def test_gitignore_is_never_written(self):
+        repo = installed_repo(local_only=True)
+        write(repo, ".gitignore", "ours")
+        git(repo, "add", ".gitignore")
+        git(repo, "commit", "-qm", "ignore")
+        code, result, _ = apply(repo, answers_for(repo, self.mod), self.mod)
+        self.assertEqual((code, result["gitignore"]), (0, []))
+        self.assertEqual((repo / ".gitignore").read_bytes(), b"ours")
+        self.assertEqual(self.status(repo), "")
+
+    def test_failing_verify_restores_the_exclude_file(self):
+        repo = self.local_repo()
+        before, exclude = tree(repo), (repo / EXCLUDE).read_bytes()
+        code, _, _ = apply(repo, answers_for(repo, self.mod), self.mod, failing)
+        self.assertEqual(code, 1)
+        self.assertEqual((repo / EXCLUDE).read_bytes(), exclude)
+        self.assertEqual(tree(repo), before)
+
+    def test_a_created_info_directory_is_removed(self):
+        repo = installed_repo(local_only=True)
+        shutil.rmtree(repo / ".git/info")
+        code, _, _ = apply(repo, answers_for(repo, self.mod), self.mod, failing)
+        self.assertEqual(code, 1)
+        self.assertFalse((repo / ".git/info").exists())
+        [folder] = backups(repo)
+        self.assertEqual(manifest(folder)["created_dirs"], [".git/info"])
+        self.assertEqual(apply(repo, answers_for(repo, self.mod), self.mod)[0], 0)
+        self.assertEqual((repo / EXCLUDE).read_text().splitlines(), MOD.GITIGNORE_LINES + ["/factory/", "/AGENTS.md"])
+
+    def test_killed_then_rolled_back(self):
+        repo = self.local_repo()
+        exclude = (repo / EXCLUDE).read_bytes()
+        killed_apply(repo, self.mod, answers_for(repo, self.mod), "write", 2)
+        self.assertNotEqual((repo / EXCLUDE).read_bytes(), exclude)
+        code, out, _ = rollback(repo, self.mod)
+        self.assertEqual((code, json.loads(out)["left"]), (0, []))
+        self.assertEqual((repo / EXCLUDE).read_bytes(), exclude)
+
+    def test_committed_mode_never_writes_the_exclude_file(self):
+        repo = installed_repo()
+        (repo / EXCLUDE).write_text("")
+        (repo / ".gitignore").unlink()
+        code, result, _ = apply(repo, answers_for(repo, self.mod), self.mod)
+        self.assertEqual((code, result["exclude"]), (0, []))
+        self.assertEqual((repo / EXCLUDE).read_bytes(), b"")
+        self.assertEqual((repo / ".gitignore").read_text().splitlines(), MOD.GITIGNORE_LINES)
+        self.assertNotIn(".git/", result["git_add"])
 
 
 class VerifyTest(unittest.TestCase):
