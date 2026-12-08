@@ -42,6 +42,25 @@ files, config.json and checks.sh and keeps factory/jobs/ (job state). Use update
 
   install_factory.py update  <repo> --rollback
       Restores the files of an interrupted apply from its backup. Same exit codes.
+
+  install_factory.py update-skills <skills-dir>
+      Read-only. Prints JSON: the plan for updating <skills-dir>/install-factory/ and
+      <skills-dir>/update-factory/ to this release. Nothing else in <skills-dir> is touched. Refuses
+      a symlink in either skill directory, and an installed version newer than this release.
+      Exits 0 whenever it prints a plan; a plan that can't be applied says why in blocked_by.
+
+  install_factory.py update-skills <skills-dir> --apply <answers.json>
+      Applies the plan. The answers file holds an answer for every edited file of the plan:
+        {
+          "plan_id":      str,                                   # the plan's plan_id
+          "files":        {path: "keep" | "replace", ...}        # e.g. "install-factory/SKILL.md"
+        }
+      Backs up every file it changes under factory-backups/<stamp>/ beside <skills-dir> first, then
+      runs the refreshed install_factory.py --help, and restores the files after a failure, a signal
+      or a failed check. Same exit codes as update --apply.
+
+  install_factory.py update-skills <skills-dir> --rollback
+      Restores the files of an interrupted apply from its backup. Same exit codes.
 """
 
 import argparse
@@ -1231,21 +1250,22 @@ def check_manifest(manifest):
     require_type("paths", isinstance(paths, dict) and all(isinstance(item, dict) for item in paths.values()))
 
 
-def find_backups(files):
-    """{backup directory: manifest} of the backups that have a manifest; reports every entry it can't use.
-    A directory without manifest.json is skipped: apply writes the manifest before it changes the repo."""
+def find_backups(files, backups=BACKUPS):
+    """{backup directory: manifest} of the backups under backups that have a manifest; reports every entry
+    it can't use. A directory without manifest.json is skipped: apply writes the manifest before it changes
+    anything."""
     found = {}
     try:
-        if not files.exists(BACKUPS, directory=True):
+        if not files.exists(backups, directory=True):
             return found
         try:
-            names = sorted(os.listdir(files.repo / BACKUPS))
+            names = sorted(os.listdir(files.repo / backups))
         except OSError as e:
-            files.refuse("bad-path", BACKUPS, f"cannot be read: {e.strerror}")
+            files.refuse("bad-path", backups, f"cannot be read: {e.strerror}")
     except Refused:
         return found
     for name in names:
-        folder = f"{BACKUPS}/{name}"
+        folder = f"{backups}/{name}"
         try:
             files.exists(folder, directory=True)
             state = files.read(f"{folder}/manifest.json", whole=True, unreadable="bad-json")
@@ -1408,6 +1428,24 @@ class Change(NamedTuple):
     mode: int
 
 
+class Target(NamedTuple):
+    """Where an apply writes: the paths it may change under root, its backups under backup_root/backups."""
+    root: Path
+    allowed: set           # every path it may write or delete; none comes from a manifest
+    backup_root: Path
+    backups: str           # relative to backup_root
+    command: str           # "update" or "update-skills", for messages
+    key: str               # names root in the results: "repo" or "skills"
+    absolute_backups: bool  # results name a backup by its absolute path, not relative to root
+
+    def shown(self, folder):
+        return str(self.backup_root / folder) if self.absolute_backups else folder
+
+
+def repo_target(repo, release):
+    return Target(repo, update_paths(release), repo, BACKUPS, "update", "repo", False)
+
+
 class Work(NamedTuple):
     changes: dict       # path -> Change, or None to delete; records last
     priors: dict        # path -> FileState read whole, or None when absent
@@ -1518,7 +1556,7 @@ def raise_interrupted(signum, frame):
     raise Interrupted(f"interrupted by {signal.Signals(signum).name}")
 
 
-def read_answers(path):
+def read_answers(path, keys=ANSWER_KEYS):
     try:
         data = Path(path).read_bytes()
     except OSError as e:
@@ -1529,12 +1567,12 @@ def read_answers(path):
         raise Refusal([("bad-answers", shown(str(path)), "not JSON")]) from None
     if not isinstance(answers, dict):
         raise Refusal([("bad-answers", shown(str(path)), "not a JSON object")])
-    reasons = [("bad-answers", shown(key), "not an answers key") for key in sorted(set(answers) - ANSWER_KEYS)]
+    reasons = [("bad-answers", shown(key), "not an answers key") for key in sorted(set(answers) - keys)]
     if not isinstance(answers.get("plan_id"), str):
         reasons.append(("bad-answers", "plan_id", "missing or not a string"))
     if not isinstance(answers.get("files"), dict):
         reasons.append(("bad-answers", "files", "missing or not an object"))
-    if not isinstance(answers.get("project_line", ""), str):
+    if "project_line" in keys and not isinstance(answers.get("project_line", ""), str):
         reasons.append(("bad-answers", "project_line", "not a string"))
     if reasons:
         raise Refusal(reasons)
@@ -1711,6 +1749,14 @@ def plan_changes(repo, release, plan, found, answers, updated_at):
         if state is None or json_text(held).encode() != state.data:
             changes[path] = Change(json_text(record(scope, old, updated_at)).encode(), state.mode if state else 0o644)
 
+    priors, created_dirs = read_priors(repo, changes, states)
+    base = config.get("base_branch")
+    return Work(changes, priors, created_dirs, actions, agents_action, migrations,
+                base if isinstance(base, str) and base else default_branch(repo))
+
+
+def read_priors(repo, changes, states):
+    """(priors, created_dirs) of the changes: each path read whole, refused when it changed since the plan."""
     priors, created_dirs = {}, []
     for path, change in changes.items():
         prior, state = read_whole(repo, path), states.get(path)
@@ -1721,41 +1767,40 @@ def plan_changes(repo, release, plan, found, answers, updated_at):
             for folder in parent_dirs(path):
                 if folder not in created_dirs and not check_path(repo, folder, directory=True):
                     created_dirs.append(folder)
-    base = config.get("base_branch")
-    return Work(changes, priors, created_dirs, actions, agents_action, migrations,
-                base if isinstance(base, str) and base else default_branch(repo))
+    return priors, created_dirs
 
 
-def make_backup(repo, release, stamp, work):
+def make_backup(target, version, stamp, work):
     """The backup directory and its manifest, fsynced: the prior content of every path apply changes."""
-    for folder in (".claude", BACKUPS):
-        if not check_path(repo, folder, directory=True):
-            os.mkdir(repo / folder, 0o700 if folder == BACKUPS else 0o777)
+    root, backups = target.backup_root, target.backups
+    for folder in [*parent_dirs(backups), backups]:
+        if not check_path(root, folder, directory=True):
+            os.mkdir(root / folder, 0o700 if folder == backups else 0o777)
     name, n = stamp, 1
     while True:
-        folder = f"{BACKUPS}/{name}"
-        check_path(repo, BACKUPS, directory=True)
+        folder = f"{backups}/{name}"
+        check_path(root, backups, directory=True)
         try:
-            os.mkdir(repo / folder, 0o700)
+            os.mkdir(root / folder, 0o700)
             break
         except FileExistsError:
             n += 1
             name = f"{stamp}-{n}"
-    fsync_dir(repo / BACKUPS)
-    write_path(repo, f"{folder}/.gitignore", b"*\n", 0o600, "tmp")
+    fsync_dir(root / backups)
+    write_path(root, f"{folder}/.gitignore", b"*\n", 0o600, "tmp")
     paths = {}
     for number, (path, change) in enumerate(work.changes.items(), 1):
         prior = work.priors[path]
         file = None
         if prior is not None:
             file = f"{number:04d}"
-            write_path(repo, f"{folder}/{file}", prior.data, 0o600, "tmp")
+            write_path(root, f"{folder}/{file}", prior.data, 0o600, "tmp")
         paths[path] = {"existed": prior is not None, "mode": prior and prior.mode, "file": file,
                        "sha256": prior and prior.digest, "new_sha256": change and sha256(change.data),
                        "new_mode": change and change.mode}
-    manifest = {"format": 1, "state": "applying", "release": release.version,
+    manifest = {"format": 1, "state": "applying", "release": version,
                 "created_dirs": work.created_dirs, "paths": paths}
-    write_path(repo, f"{folder}/manifest.json", json_text(manifest).encode(), 0o600, "tmp")
+    write_path(root, f"{folder}/manifest.json", json_text(manifest).encode(), 0o600, "tmp")
     return folder, manifest
 
 
@@ -1772,10 +1817,10 @@ def is_mode(value):
     return type(value) is int and 0 <= value <= 0o777
 
 
-def checked_backup(repo, release, folder, manifest):
-    """The prior contents of a backup by path, after checking that the manifest names only paths an update
-    may touch and that each numbered file still has its recorded hash. Refuses anything else."""
-    allowed = update_paths(release)
+def checked_backup(target, folder, manifest):
+    """The prior contents of a backup by path, after checking that the manifest names only paths the target
+    allows and that each numbered file still has its recorded hash. Refuses anything else."""
+    allowed = target.allowed
     dirs = {folder for path in allowed for folder in parent_dirs(path)}
     reasons = [("bad-manifest", shown(d), "not a directory an update creates")
                for d in manifest["created_dirs"] if d not in dirs]
@@ -1797,11 +1842,12 @@ def checked_backup(repo, release, folder, manifest):
             reasons.append(("bad-manifest", path, "not a backup entry"))
             continue
         try:
-            check_path(repo, path)
+            check_path(target.root, path)
             if existed:
-                state = read_whole(repo, f"{folder}/{file}")
+                state = read_whole(target.backup_root, f"{folder}/{file}")
                 if state is None or state.digest != item["sha256"]:
-                    reasons.append(("bad-backup", f"{folder}/{file}", f"missing or not the backup of {path}"))
+                    reasons.append(("bad-backup", target.shown(f"{folder}/{file}"),
+                                    f"missing or not the backup of {path}"))
                     continue
                 priors[path] = state.data
         except Refusal as e:
@@ -1811,10 +1857,11 @@ def checked_backup(repo, release, folder, manifest):
     return priors
 
 
-def roll_back(repo, release, folder, manifest):
+def roll_back(target, folder, manifest):
     """Restore every path of the manifest that holds what apply wrote; the paths left alone because
     something else changed them. Removes the directories apply created when empty."""
-    priors = checked_backup(repo, release, folder, manifest)
+    repo = target.root
+    priors = checked_backup(target, folder, manifest)
     name = folder.rsplit("/", 1)[1]
     left = []
     with signal_handlers(signal.SIG_IGN):
@@ -1841,12 +1888,12 @@ def roll_back(repo, release, folder, manifest):
             with contextlib.suppress(Refusal, OSError):
                 if check_path(repo, created, directory=True):
                     os.rmdir(repo / created)
-        set_state(repo, folder, manifest, "rolled-back")
+        set_state(target.backup_root, folder, manifest, "rolled-back")
     return sorted(left)
 
 
-def report_rollback(repo, folder, left, error=None):
-    result = {"repo": str(repo), "backup": folder, "rolled_back": True, "left": left}
+def report_rollback(target, folder, left, error=None):
+    result = {target.key: str(target.root), "backup": target.shown(folder), "rolled_back": True, "left": left}
     if error is not None:
         result["error"] = error
     print(json.dumps(result, indent=2))
@@ -1855,14 +1902,15 @@ def report_rollback(repo, folder, left, error=None):
     return 3 if left else 1 if error is not None else 0
 
 
-def fail(repo, release, folder, manifest, error):
+def fail(target, folder, manifest, error):
     print(f"install-factory: apply failed, rolling back: {error}", file=sys.stderr)
     try:
-        left = roll_back(repo, release, folder, manifest)
+        left = roll_back(target, folder, manifest)
     except Exception as e:
-        print(f"install-factory: the rollback failed: {e}; fix it, then run update --rollback", file=sys.stderr)
+        print(f"install-factory: the rollback failed: {e}; fix it, then run {target.command} --rollback",
+              file=sys.stderr)
         return 3
-    return report_rollback(repo, folder, left, error)
+    return report_rollback(target, folder, left, error)
 
 
 def lock_jobs(repo):
@@ -1934,11 +1982,12 @@ def apply_update(repo, release, answers_path):
         return 0
 
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    target = repo_target(repo, release)
     locks = lock_jobs(repo)
     try:
         with signal_handlers(raise_interrupted):
             try:
-                folder, manifest = make_backup(repo, release, stamp, work)
+                folder, manifest = make_backup(target, release.version, stamp, work)
             except BaseException as e:
                 raise Failed(f"cannot write the backup: {e}; nothing in the repo was changed") from None
             tag = f"factory-update-{folder.rsplit('/', 1)[1]}"
@@ -1946,7 +1995,7 @@ def apply_update(repo, release, answers_path):
                 for path, change in work.changes.items():
                     change_path(repo, path, change, tag)
             except BaseException as e:
-                return fail(repo, release, folder, manifest, str(e) or type(e).__name__)
+                return fail(target, folder, manifest, str(e) or type(e).__name__)
     finally:
         unlock_jobs(locks)
 
@@ -1957,7 +2006,7 @@ def apply_update(repo, release, answers_path):
             if failed:
                 raise Failed("verify failed: " + "; ".join(f"{label}: {value}" for label, value in failed.items()))
         except BaseException as e:
-            return fail(repo, release, folder, manifest, str(e) or type(e).__name__)
+            return fail(target, folder, manifest, str(e) or type(e).__name__)
     set_state(repo, folder, manifest, "done")
     result["backup"] = folder
     try:
@@ -1973,25 +2022,30 @@ def rollback_update(repo, release):
     refusal = repo_refusal(repo)
     if refusal:
         raise Refusal([refusal])
-    files = RepoFiles(repo)
-    backups = find_backups(files)
+    return rollback_interrupted(repo_target(repo, release), lock_jobs)
+
+
+def rollback_interrupted(target, lock):
+    """Restore the one backup of the target whose apply was interrupted; lock(root) gives the fds to hold."""
+    files = RepoFiles(target.backup_root)
+    backups = find_backups(files, target.backups)
     if files.blocked:
-        raise Refusal(blocked_reasons(files))
+        raise Refusal([(code, target.shown(path), message) for code, path, message in blocked_reasons(files)])
     applying = [folder for folder, manifest in backups.items() if manifest["state"] == "applying"]
     if not applying:
         print("nothing to roll back")
         return 0
     if len(applying) > 1:
-        raise Refusal([("interrupted-apply", folder, "one of several interrupted updates: restore them by hand")
-                       for folder in applying])
+        raise Refusal([("interrupted-apply", target.shown(folder),
+                        "one of several interrupted updates: restore them by hand") for folder in applying])
     folder = applying[0]
-    checked_backup(repo, release, folder, backups[folder])
-    locks = lock_jobs(repo)
+    checked_backup(target, folder, backups[folder])
+    locks = lock(target.root)
     try:
-        left = roll_back(repo, release, folder, backups[folder])
+        left = roll_back(target, folder, backups[folder])
     finally:
         unlock_jobs(locks)
-    return report_rollback(repo, folder, left)
+    return report_rollback(target, folder, left)
 
 
 def cmd_update(args):
@@ -2000,8 +2054,13 @@ def cmd_update(args):
     if args.apply is None and not args.rollback:
         print(json.dumps(update_plan(repo, release), indent=2))
         return
+    exit_with(lambda: rollback_update(repo, release) if args.rollback else apply_update(repo, release, args.apply))
+
+
+def exit_with(action):
+    """Run an apply or a rollback; exit with its code, 2 when it refused or 1 when it failed."""
     try:
-        code = rollback_update(repo, release) if args.rollback else apply_update(repo, release, args.apply)
+        code = action()
     except Refusal as e:
         for code, path, message in e.reasons:
             print(f"{code} {path}: {message}" if path is not None else f"{code}: {message}", file=sys.stderr)
@@ -2011,6 +2070,243 @@ def cmd_update(args):
         code = 1
     if code:
         sys.exit(code)
+
+
+# ---------- update-skills ----------
+
+SKILL_NAMES = ["install-factory", "update-factory"]
+# Data files at a skill's root: they change with every release, so they are never edited, only replaced.
+SKILL_DATA_FILES = {"VERSION", "COMMIT", "CHANGELOG.md", "shipped-hashes.json"}
+SKILLS_BACKUPS = "factory-backups"
+SKILLS_ANSWER_KEYS = {"plan_id", "files"}
+SKILLS_CHECK_TIMEOUT = 60
+SYMLINK_REASON = "a link usually points at a source checkout, which update-skills must not overwrite"
+
+
+class SkillsRelease(NamedTuple):
+    version: str
+    commit: Optional[str]
+    known: dict    # skill_files of shipped-hashes.json, for the two skills
+    files: dict    # path under a skills directory -> Change
+    missing: list  # skills the release lacks
+    digest: str    # over everything the release ships
+
+
+def is_ignored(path):
+    """Bytecode and Finder files: never classed, backed up, written or removed."""
+    parts = path.split("/")
+    return "__pycache__" in parts or parts[-1].endswith(".pyc") or parts[-1] == ".DS_Store"
+
+
+def load_skills_release():
+    version = installer_version()
+    known = {path: hashes for path, hashes in load_shipped_hashes()["skill_files"].items()
+             if path.split("/", 1)[0] in SKILL_NAMES and not is_ignored(path)}
+    files, missing = {}, []
+    try:
+        for name in SKILL_NAMES:
+            top = SKILL.parent / name
+            if not top.is_dir():
+                missing.append(name)
+                continue
+            for folder, dirs, names in os.walk(top):
+                dirs[:] = [d for d in dirs if d != "__pycache__"]
+                for file in names:
+                    source = Path(folder) / file
+                    path = f"{name}/{source.relative_to(top).as_posix()}"
+                    if is_ignored(path):
+                        continue
+                    if not stat.S_ISREG(os.lstat(source).st_mode):
+                        raise OSError(f"{source} is not a regular file")
+                    files[path] = Change(source.read_bytes(), 0o755 if os.access(source, os.X_OK) else 0o644)
+    except OSError as e:
+        die(f"cannot read the release: {e}")
+    files = dict(sorted(files.items()))
+    digest = canonical_digest([version, {path: [f.mode, sha256(f.data)] for path, f in files.items()}, missing])
+    return SkillsRelease(version, source_commit(), known, files, missing, digest)
+
+
+def skills_target(skills_dir, release):
+    """The managed paths live in the resolved directory; backups go beside it as given, never inside it."""
+    given = Path(os.path.abspath(skills_dir))
+    allowed = {path for path in {*release.files, *release.known} if path.split("/", 1)[0] in SKILL_NAMES}
+    return Target(Path(os.path.realpath(given)), allowed, given.parent, SKILLS_BACKUPS, "update-skills", "skills",
+                  True)
+
+
+def scan_skills(files):
+    """Refuse every symlink and special file in the installed skill directories, ignored entries included.
+    Uses lstat only: no link is followed."""
+    def refuse(path, message):
+        with contextlib.suppress(Refused):
+            files.refuse("bad-path", path, message)
+
+    def scan(path, mode):
+        if stat.S_ISLNK(mode):
+            refuse(path, f"{path} is a symlink, refused: {SYMLINK_REASON}")
+        elif stat.S_ISDIR(mode):
+            try:
+                with os.scandir(files.repo / path) as entries:
+                    found = sorted((entry.name, entry.stat(follow_symlinks=False).st_mode) for entry in entries)
+            except OSError as e:
+                refuse(path, f"cannot be read: {e.strerror}")
+                return
+            for name, child in found:
+                scan(f"{path}/{name}", child)
+        elif "/" not in path:
+            refuse(path, "is not a directory")
+        elif not stat.S_ISREG(mode):
+            refuse(path, "is not a regular file or directory")
+
+    for name in SKILL_NAMES:
+        try:
+            mode = os.lstat(files.repo / name).st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            refuse(name, f"cannot be read: {e.strerror}")
+            continue
+        scan(name, mode)
+
+
+def skills_plan(target, release, found=None):
+    """The plan JSON for a skills directory. found, when given, receives the states apply needs."""
+    files = RepoFiles(target.root)
+    plan = {"plan_id": None, "installed": {"version": None},
+            "release": {"version": release.version, "commit": release.commit}, "changelog": [], "files": [],
+            "retained": [], "blocked_by": files.blocked}
+    if not os.path.isdir(target.root):
+        files.block("bad-path", None, f"{target.root} is not a directory")
+    for name in release.missing:
+        files.block("bad-release", name, f"the release has no {name}/ beside install-factory/")
+    if files.blocked:
+        plan["changelog"] = changelog_sections({"skills": plan["installed"]})
+        return plan
+
+    scan_skills(files)
+    states = {}
+    for path in sorted(target.allowed):
+        try:
+            states[path] = files.read(path)
+        except Refused:
+            pass
+    backups = RepoFiles(target.backup_root)
+    for folder, manifest in find_backups(backups, target.backups).items():
+        if manifest["state"] == "applying":
+            backups.block("interrupted-apply", folder, "an update was interrupted: run update-skills --rollback")
+    files.blocked.extend({**item, "path": target.shown(item["path"])} for item in backups.blocked)
+
+    version = states.get("install-factory/VERSION")
+    match = version and version.data is not None and VERSION.fullmatch(version.data)
+    if match:
+        plan["installed"]["version"] = match.group(1).decode()
+        if strict_version(plan["installed"]["version"]) > strict_version(release.version):
+            files.block("newer-installed", "install-factory/VERSION",
+                        f"installed {plan['installed']['version']} is newer than the release {release.version}")
+    plan["changelog"] = changelog_sections({"skills": plan["installed"]})
+
+    for path, state in states.items():
+        file = release.files.get(path)
+        data_file = path.split("/", 1)[1] in SKILL_DATA_FILES
+        shipped = data_file or state is not None and state.data is not None and \
+            bool(is_shipped(path, state.data, release.known))
+        if file is None:
+            if shipped:
+                plan["files"].append({"path": path, "class": "removed", "reason": "no longer shipped"})
+            elif state is not None:
+                plan["retained"].append(path)
+            continue
+        cls, reason = plan_file(path, state, file, shipped, [])
+        if data_file and cls == "replace":
+            reason = "data file of the release"
+        entry = {"path": path, "class": cls, "reason": reason}
+        if cls == "edited":
+            entry["diff"] = None if state.data is None else unified_diff(path, state.data, file.data)
+        plan["files"].append(entry)
+
+    if not files.blocked:
+        plan["plan_id"] = canonical_digest([release.digest, {path: state and [state.mode, state.digest]
+                                                             for path, state in states.items()}])
+    if found is not None:
+        found.update(states=states)
+    return plan
+
+
+def check_skills(root, timeout=SKILLS_CHECK_TIMEOUT):
+    """Run the refreshed installer's --help in isolated mode: "ok" or why not."""
+    cmd = [sys.executable, "-I", str(root / "install-factory/scripts/install_factory.py"), "--help"]
+    # Files, not pipes, as in verify().
+    with tempfile.TemporaryFile("w+") as stdout, tempfile.TemporaryFile("w+") as stderr:
+        try:
+            code = subprocess.run(cmd, cwd=root, stdout=stdout, stderr=stderr, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            return f"killed: exceeded the {timeout}s limit"
+        stderr.seek(0)
+        err = stderr.read()
+    return "ok" if code == 0 else f"exit {code}: {err.strip()[-300:]}"
+
+
+def apply_skills(target, release, answers_path):
+    now = dt.datetime.now(dt.timezone.utc)
+    found = {}
+    plan = skills_plan(target, release, found)
+    if plan["blocked_by"]:
+        raise Refusal([(item["code"], item["path"], item["message"]) for item in plan["blocked_by"]])
+    answers = read_answers(answers_path, SKILLS_ANSWER_KEYS)
+    check_answers(answers, plan, {item["path"] for item in plan["files"] if item["class"] == "edited"})
+
+    changes, actions = {}, {}
+    for item in plan["files"]:
+        path, cls = item["path"], item["class"]
+        if cls == "removed":
+            changes[path], actions[path] = None, "deleted"
+        elif cls in ("new", "replace") or cls == "edited" and answers["files"][path] == "replace":
+            changes[path], actions[path] = release.files[path], "written"
+        elif cls == "edited":
+            actions[path] = "kept"
+    priors, created_dirs = read_priors(target.root, changes, found["states"])
+    work = Work(changes, priors, created_dirs, actions, None, [], None)
+    result = {"skills": str(target.root), "backup": None, "files": actions, "check": None}
+    if not changes:
+        print(json.dumps(result, indent=2))
+        return 0
+
+    with signal_handlers(raise_interrupted):
+        try:
+            folder, manifest = make_backup(target, release.version, now.strftime("%Y%m%dT%H%M%SZ"), work)
+        except BaseException as e:
+            raise Failed(f"cannot write the backup: {e}; nothing in the skills directory was changed") from None
+        tag = f"factory-update-{folder.rsplit('/', 1)[1]}"
+        try:
+            for path, change in changes.items():
+                change_path(target.root, path, change, tag)
+        except BaseException as e:
+            return fail(target, folder, manifest, str(e) or type(e).__name__)
+        try:
+            result["check"] = check_skills(target.root)
+            if result["check"] != "ok":
+                raise Failed(f"install_factory.py --help failed: {result['check']}")
+        except BaseException as e:
+            return fail(target, folder, manifest, str(e) or type(e).__name__)
+    set_state(target.backup_root, folder, manifest, "done")
+    result["backup"] = target.shown(folder)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def rollback_skills(target):
+    if not os.path.isdir(target.root):
+        raise Refusal([("bad-path", None, f"{target.root} is not a directory")])
+    return rollback_interrupted(target, lambda root: [])
+
+
+def cmd_update_skills(args):
+    release = load_skills_release()
+    target = skills_target(args.skills_dir, release)
+    if args.apply is None and not args.rollback:
+        print(json.dumps(skills_plan(target, release), indent=2))
+        return
+    exit_with(lambda: rollback_skills(target) if args.rollback else apply_skills(target, release, args.apply))
 
 
 def main(argv):
@@ -2031,6 +2327,12 @@ def main(argv):
     action.add_argument("--apply", metavar="ANSWERS")
     action.add_argument("--rollback", action="store_true")
     u.set_defaults(fn=cmd_update)
+    s = sub.add_parser("update-skills")
+    s.add_argument("skills_dir", metavar="skills-dir")
+    action = s.add_mutually_exclusive_group()
+    action.add_argument("--apply", metavar="ANSWERS")
+    action.add_argument("--rollback", action="store_true")
+    s.set_defaults(fn=cmd_update_skills)
     args = p.parse_args(argv)
     args.fn(args)
 

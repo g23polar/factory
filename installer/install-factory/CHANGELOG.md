@@ -2,6 +2,11 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.2.0
+
+### The installer
+- `install_factory.py update-skills <skills-dir>` plans, applies (`--apply`) and rolls back (`--rollback`) a refresh of the `install-factory` and `update-factory` skills to the release. It refuses symlinks in them, backs up to `factory-backups/` beside the skills directory and checks the refreshed installer's `--help`.
+
 ## 3.1.0
 
 ### The installer

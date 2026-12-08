@@ -178,6 +178,32 @@ With a local-only factory they don't, so a job branch could add a file such as `
 `install` refuses an existing `factory/` and points to this update. `install --force` still works,
 but it rewrites `config.json` and `checks.sh` from your answers.
 
+### Update the skills
+
+`update-skills` refreshes your copies of the two installer skills, `<skills-dir>/install-factory/`
+and `<skills-dir>/update-factory/`, to a release. It touches nothing else in the skills directory
+and never reads or writes a repository, so it works the same whether your factories are committed or
+local-only. Run it from a downloaded release (see [Releasing](#releasing)):
+
+```shell
+python3 -I <dir>/installer/install-factory/scripts/install_factory.py update-skills ~/.claude/skills
+python3 -I <dir>/installer/install-factory/scripts/install_factory.py update-skills ~/.claude/skills --apply answers.json
+python3 -I <dir>/installer/install-factory/scripts/install_factory.py update-skills ~/.claude/skills --rollback
+```
+
+The plan, the answers (`{"plan_id": "...", "files": {"install-factory/SKILL.md": "keep"}}`) and
+the file classes work as for `update`. `VERSION`, `COMMIT`, `CHANGELOG.md` and `shipped-hashes.json`
+are always replaced, `__pycache__`, `*.pyc` and `.DS_Store` are ignored, and files the release
+never shipped are left alone. It refuses a symlink in either skill directory, because a link usually
+points at a source checkout it must not overwrite. The skills directory itself may be a link. It
+also refuses an installed version newer than the release.
+
+Apply backs up every file it changes to `factory-backups/` beside the skills directory
+(`~/.claude/factory-backups/`), never inside it. It then runs the refreshed
+`install_factory.py --help`, and restores every file if that fails. The exit codes are those of
+`update`: 0 applied, 2 refused with nothing written, 1 failed and rolled back, 3 the rollback left
+a file that something else had changed.
+
 ### Initial configuration
 
 The installer asks for:

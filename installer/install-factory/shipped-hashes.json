@@ -135,7 +135,9 @@
     ],
     "install-factory/scripts/install_factory.py": [
       "0d163aecb5232a8a5c9dec31ea8ad17a7e88acd1f2a412f4e856b1993c6f4711",
+      "0d62bf302ef1ea916d76a63618e4979cd899803abc8947cf6ffb1a38c04a3915",
       "16a0e13567a03f353a4ff5ae23706406ed8e2263a1253e6d88f9e2553bd22ab1",
+      "2ef6af9f8faee90aed7c4f4203b2795da5812f503d8f44b990b547b532fa7d73",
       "3c804558c1606b078970cd290ff5ea401af3bfdf548b64d4426c06044fb11e5f",
       "3f974edfd1ca81733fa29d17a1dcf742740c147a231739c235599fc1465484be",
       "643eb25335917924a6fe4e426fbe1610f7ab7be6e327c6d16f39ec4ea2d5f9dd",
@@ -293,9 +295,14 @@
     ],
     "install-factory/tests/test_update.py": [
       "3141f0b23f822568bffad5f09b2097f65e3a0c43003ea59a104a14dcf5819130",
+      "5f79c80ba80fc4b56bd581b21e65dbebf5d7514bbbaf640c731270a531750679",
       "6d21c088fffde50952e5ad847d49fb805e7e672ea24f8b818e188ac1b345fe55",
       "72f2a470e13f79913aac7a17eabb167c78ec80f8fbeaa82c4eb139fe56419f9c",
-      "beaf8930c2fca4bdea1297cf918750c7f10a517eba013930fce7d838c145dc2a"
+      "beaf8930c2fca4bdea1297cf918750c7f10a517eba013930fce7d838c145dc2a",
+      "c381ae39ea8b002b95eaab831e4e8a1b5a5e287890f8ad2a52d7e3dbbf26fbea"
+    ],
+    "install-factory/tests/test_update_skills.py": [
+      "4808bb2748705afedd194775b3917b0190ad88e7bf13d59497e8e2feceb68f3c"
     ],
     "update-factory/scripts/fetch_release.py": [
       "c28f575b96294d76f605775647c6ab182d859fe9173d8ea31dbdc72d9cf25b59",
