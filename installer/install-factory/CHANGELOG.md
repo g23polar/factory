@@ -2,6 +2,13 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.1.0
+
+### The installer
+- Local-only mode: the `local_only` answer (default `false`) keeps the factory out of git. `install` writes its ignore lines plus `/factory/` and `/AGENTS.md` to `.git/info/exclude`, never touches `.gitignore` and prints no `git add` step. It warns when `AGENTS.md` is already tracked, since an exclude line can't hide it.
+- `factory/install.json` records the install mode as `mode`: `committed` or `local-only`.
+- The update plan shows `mode`, `mode_source` and the missing `exclude` lines. An install without a recorded mode is detected as local-only when nothing under `factory/` is tracked and `.git/info/exclude` ignores `factory/`. In local-only mode, `update --apply` adds the exclude lines (with backup and rollback), records the mode, and prints no `git add` line or push note.
+
 ## 3.0.0
 
 ### The factory
