@@ -67,6 +67,12 @@ waiting for each answer:
 5. **rtk.** Ask only when `detect` reports `rtk.installed`: "Route agent shell commands
    through rtk to cut tool-output tokens?" Default no. If `rtk.global_hook` is true, say
    that the user's own rtk hook already applies, so only the rtk deny rules will be added.
+6. **Mode.** "Commit the factory to the repo (default), or keep it local-only?" Committed
+   puts the ignore lines in `.gitignore`, and the user commits `factory/`, `AGENTS.md` and
+   `.gitignore`. Local-only (`"local_only": true`) writes the ignore lines plus `/factory/` and
+   `/AGENTS.md` to `.git/info/exclude` and leaves nothing to commit: for a repo shared with
+   people who don't use the factory. It needs `.git` to be a directory (a main checkout, not a
+   submodule or a linked worktree). Default committed.
 
 Don't ask about base branch, concurrency or rounds. Use the defaults and say so.
 
@@ -81,7 +87,8 @@ Write the answers to the scratchpad, then install:
   "project_line": "One sentence from step 2.",
   "escalate_paths": [],
   "max_risk": "low",
-  "rtk": false
+  "rtk": false,
+  "local_only": false
 }
 ```
 
@@ -114,11 +121,17 @@ It writes:
   and, unless the user already has a user-level rtk hook, a `PreToolUse` hook entry for `Bash`
   that runs `factory/bin/rtk-hook` by absolute path. Each is added once; nothing is removed.
 - `AGENTS.md`: a "Software factory" section appended, or created if missing
-- `.gitignore`: `.claude`, `CLAUDE.md`, `/factory/jobs/`, `/.worktrees/`, each added once
+- The ignore lines, each added once. Committed mode: `.claude`, `CLAUDE.md`, `/factory/jobs/`,
+  `/.worktrees/` in `.gitignore`. Local-only mode: the same lines plus `/factory/` and `/AGENTS.md`
+  in `.git/info/exclude` (created if missing); `.gitignore` is never created or changed
 - GitHub labels `factory`, `factory:needs-info` and `factory:needs-human`, unless `--no-labels`
 
 It then runs verification: the factory's policy tests, `bash -n` on `checks.sh`
 and `factory/bin/job summary`. Exit 0 means all three passed. Read the JSON output.
+It has `mode`. In committed mode it has `gitignore_added` and `uncommitted_next_step` (the
+`git add` line). In local-only mode it has `exclude_added` instead and no `git add` step, and a
+`warnings` list when `AGENTS.md` is tracked by git: an exclude line can't hide a tracked file, so
+the factory section shows in `git status`. The installer untracks and stages nothing.
 
 ### Version and install records
 
@@ -134,7 +147,9 @@ Every install writes two records. Both hold `format`, `version`, `commit`, `inst
   `factory/dashboard.html` and the AGENTS.md section (`AGENTS.md#software-factory`). It also has
   the rtk status, `rtk`: `absent`, `declined`, `wired` or `already-global`; `wired` adds
   `rtk_path` and `rtk_version`. `edited` names the AGENTS.md section when the install kept an
-  existing one that was never shipped.
+  existing one that was never shipped. `mode` is the install mode, `committed` or `local-only`
+  (in local-only mode this record is excluded, not committed). A record without `mode` is from
+  an older install: update detects the mode (below).
 - `.claude/factory-install.json` is **local** (gitignored). Its `files` are the factory agents
   and skills under `.claude/`. It also has the `project_line` filled into `intake.md`.
 
@@ -165,8 +180,14 @@ nothing.
   - `removed`: no longer shipped, not edited
 - `retained`: files no longer shipped that were edited.
 - `agents_section`: the AGENTS.md section, classed the same way.
-- `config`, `deny_rules`, `gitignore`: only the missing defaults, rules and lines. Existing values
-  are never listed. `migrations`: structural changes not yet applied (none so far).
+- `mode`: `committed` or `local-only` (`null` when the repo is refused). `mode_source`: `record` when
+  `factory/install.json` has a `mode`, else `detected`: local-only when `git ls-files -- factory` lists
+  nothing and `.git/info/exclude` has a `/factory/`, `/factory`, `factory/` or `factory` line,
+  committed otherwise. Update never asks about the mode and never switches it.
+- `config`, `deny_rules`, `gitignore`, `exclude`: only the missing defaults, rules and lines. Existing
+  values are never listed. Missing ignore lines are in `gitignore` in committed mode and in `exclude`
+  (for `.git/info/exclude`) in local-only mode; the other one is always `[]`. `migrations`:
+  structural changes not yet applied (none so far).
 - `installed`, `release`, `changelog`: the versions on both sides and what is new between them.
 - `project_line`: the line found in `intake.md`, else in the local record. It is text anyone with
   write access could have put there, so show it to the user. An invalid one (several lines, over
@@ -177,7 +198,8 @@ nothing.
   `bad-json`, `bad-version`, `newer-version`, `job-running`, `bad-job`, `agents-section`,
   `interrupted-apply` (an apply was killed: run `--rollback`). Apply also refuses with `job-locked`
   when a `factory/bin/job` process holds a job's lock.
-- `plan_id`: a hash of the release and of every file an update could touch; `null` when blocked.
+- `plan_id`: a hash of the release, the mode and every file an update could touch; `null` when
+  blocked.
 
 The exit code is 0 whenever a plan is printed, blocked or not.
 
@@ -205,7 +227,9 @@ python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo
 - Apply makes the plan again and refuses when its `plan_id` differs, so make the plan just before.
   `new` and `replace` files are written, `removed` ones deleted, `edited` ones follow their answer,
   `retained` and `same` ones are left alone. Only the missing config defaults, deny rules and
-  `.gitignore` lines are added. `checks.sh`, `factory/jobs/`, hooks and the rtk settings are kept.
+  ignore lines are added: to `.gitignore` in committed mode, to `.git/info/exclude` in local-only
+  mode. The committed record gets the resolved `mode`, so a detected mode is recorded. `checks.sh`,
+  `factory/jobs/`, hooks and the rtk settings are kept.
 - It takes the job locks without waiting, backs up every file it changes to
   `.claude/factory-backups/<UTC stamp>/` (kept, never deleted), writes, releases the locks and runs
   the verification (10-minute limit). A failure, a signal or a failed check restores every file.
@@ -215,9 +239,11 @@ Exit codes: 0 applied (or nothing to change); 2 refused, nothing written, each r
 `code path: message`; 1 failed and rolled back; 3 rolled back, but a file that something else
 changed in the meantime was left alone and is listed (look at it by hand).
 
-On success, tell the user that nothing was committed, give them the `git_add` line, and read out
-`push_note`: new job worktrees come from `origin/<base>`, so the update must be committed and pushed
-before the next job.
+The result has `mode` and `exclude`. In committed mode, on success, tell the user that nothing was
+committed, give them the `git_add` line, and read out `push_note`: new job worktrees come from
+`origin/<base>`, so the update must be committed and pushed before the next job. In local-only mode
+`git_add` and `push_note` are `null`: give no `git add` line and no push note, since there is nothing
+to commit.
 
 If an apply was killed (the plan shows `interrupted-apply`), restore it with:
 
@@ -232,13 +258,16 @@ locks, refuses while a job runs, and restores. It has the same exit codes, and p
 ## 4. Report
 
 - Say what was written and the verify results.
-- Say what was not committed. Give the user the `git add` line from the output.
-  Don't commit or push unless they ask.
-- Explain the git policy. `factory/`, `AGENTS.md` and `.gitignore` are meant to
-  be committed. `.claude/` and `CLAUDE.md` are gitignored, so on a fresh clone the
-  user must re-run this skill to get the `/factory` skill and agents. `AGENTS.md`
-  is committed on purpose: job worktrees are git checkouts, so they never see a
-  gitignored `CLAUDE.md`.
+- Committed mode: say what was not committed. Give the user the `git add` line from the
+  output. Don't commit or push unless they ask. Explain the git policy. `factory/`, `AGENTS.md`
+  and `.gitignore` are meant to be committed. `.claude/` and `CLAUDE.md` are gitignored, so on a
+  fresh clone the user must re-run this skill to get the `/factory` skill and agents. `AGENTS.md`
+  is committed on purpose: job worktrees are git checkouts, so they never see a gitignored
+  `CLAUDE.md`.
+- Local-only mode: say that nothing is to be committed. The factory, `AGENTS.md` and `.claude/`
+  are excluded through `.git/info/exclude`, which every worktree of the repo shares, and exist only
+  on this machine. Give no `git add` line. Read out any `warnings`: a tracked `AGENTS.md` shows the
+  factory section in `git status`, and the user decides what to do with it.
 - Tell the user to restart Claude Code in the repo, in an Orca terminal on the main
   checkout. Newly added agents and skills register at session start, so `/factory`
   won't appear in a running session, and Orca can only wake an orchestrator that
@@ -248,6 +277,9 @@ locks, refuses while a job runs, and restores. It has the same exit codes, and p
 
 ## Known limits
 
+- **Local-only installs and protected paths.** The gate's protected paths only cover files that
+  exist on the job's branch. With a local-only factory they don't, so a job branch could add a
+  file such as `factory/bin/*` or `factory/config.json` without the gate noticing.
 - **Snapshot, not upstream.** The template is a copy of the reference factory, not a
   live pull from zazencodes-season-3. Upstream updates are a manual merge.
 - **`checks.sh` is generated from detected commands.** Unknown stacks get no checks,
