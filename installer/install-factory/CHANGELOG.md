@@ -2,6 +2,14 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.4.0
+
+### The factory
+- `config.json` gains an `autonomy` block (`poll_minutes` 10, `retries` 1), reserved for autonomous mode. `bin/job` falls back to these defaults when the block or a key is missing. Nothing uses the values yet.
+- `job create <issue> --auto` records the job as autonomous (`"autonomous": true` in `job.json`).
+- An autonomous job stops in the new `spec-review` stage after its spec. The stage waits on the user: it holds no concurrency slot, notifies, marks the Orca tab unread, shows as `wait` in `job queue` and as "spec awaiting approval" on the dashboard.
+- `job approve-spec <job>` moves a `spec-review` job to `build`, starting round 1. It is the only way out of `spec-review` besides a merged PR.
+
 ## 3.3.0
 
 ### The installer
