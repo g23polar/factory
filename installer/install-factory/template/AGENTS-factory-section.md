@@ -21,6 +21,8 @@ orchestrator only with `worker_done`. Orca's own "agent needs input" alert is me
 to be off: `job notify` and the needs-info/needs-human moves are the factory's alerts. Nothing outside the factory builds
 code or PRs here, except a quick change the user starts with `/factory hack`, which the
 orchestrator commits straight to the base branch after `checks.sh` passes.
+A job created with `factory/bin/job create <issue> --auto` stops in `spec-review` after
+its spec until the user runs `factory/bin/job approve-spec <id>`.
 
 Every checkout of this repo on the machine shares its test resources. Run anything that
 uses a shared one through `factory/bin/locked --max <seconds> <resource> <cmd>` (e.g.

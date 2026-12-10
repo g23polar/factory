@@ -7,6 +7,7 @@ Run from the repo root: python3 -m unittest discover -s factory/tests
 
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import signal
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
@@ -67,6 +69,12 @@ class OrcaViewTest(unittest.TestCase):
     def test_waiting_on_a_human_marks_the_tab_unread(self):
         self.mod.orca_sync(job(self.tmp, stage="needs-human"))
         self.assertIn("--unread", self.args_of(("worktree", "set"))[0])
+
+    def test_spec_review_is_in_review_and_unread(self):
+        self.mod.orca_sync(job(self.tmp, stage="spec-review", round=0, gate=None, reviews={}))
+        (args,) = self.args_of(("worktree", "set"))
+        self.assertEqual(args[args.index("--workspace-status") + 1], "in-review")
+        self.assertIn("--unread", args)
 
     def test_no_tab_without_a_worktree(self):
         self.mod.orca_sync(job("/nonexistent/worktree", stage="intake"))
@@ -201,6 +209,16 @@ class JobWatchTest(unittest.TestCase):
         self.assertIn("STATUS: READY", text)
         self.assertIn("round-2/review-ui.md", text)
         self.assertIn("VERDICT: CHANGES", text)
+
+    def test_once_renders_spec_review(self):
+        d = self.jobs / "004-dark-mode"
+        d.mkdir()
+        (d / "job.json").write_text(json.dumps(job("/w", stage="spec-review", round=0, gate=None, reviews={})))
+        (d / "spec.md").write_text("# Spec: dark mode\n")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(self.mod.main(["004-dark-mode", "--once"]), 0)
+        self.assertIn("spec-review · $1.20 · PR #30", out.getvalue())
 
     def test_older_job_shape_renders(self):
         d = self.jobs / "001-old"

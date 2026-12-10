@@ -316,6 +316,7 @@ class InstallTest(unittest.TestCase):
                                                 "escalate_paths": ["src/payments/*"]})
         self.assertEqual(config["base_branch"], "main")
         self.assertEqual(config["concurrency"], 1)
+        self.assertEqual(config["autonomy"], {"poll_minutes": 10, "retries": 1})
 
     def test_generated_checks_pass_and_fail_correctly(self):
         repo = make_repo()

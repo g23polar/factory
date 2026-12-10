@@ -147,7 +147,7 @@ BACKUPS = ".claude/factory-backups"
 
 # Job stages of template/factory/bin/job.
 RUNNING_STAGES = {"intake", "spec", "build", "gate", "review", "approve", "merging"}
-WAITING_STAGES = {"needs-info", "needs-human"}
+WAITING_STAGES = {"needs-info", "needs-human", "spec-review"}
 TERMINAL_STAGES = {"merged", "rejected"}
 
 # Limits of `update` on what it compares; larger files count as edited.
@@ -625,6 +625,7 @@ def default_config(answers, base_branch):
             "deny_surfaces": ["security"],
             "escalate_paths": list(answers.get("escalate_paths", [])),
         },
+        "autonomy": {"poll_minutes": 10, "retries": 1},
     }
 
 

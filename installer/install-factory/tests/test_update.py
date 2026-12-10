@@ -245,7 +245,7 @@ class OldInstallTest(unittest.TestCase):
         new = {path for path, cls in found.items() if cls == "new"}
         self.assertEqual(new, {path for path in MOD.shipped_files("x") if not (repo / path).exists()})
         self.assertTrue({"factory/bin/job-diff", ".claude/skills/catchup/SKILL.md"} <= new)
-        self.assertEqual((found[JOB], found["factory/dashboard.html"]), ("replace", "same"))
+        self.assertEqual((found[JOB], found["factory/dashboard.html"]), ("replace", "replace"))
         nothing = {"version": None, "commit": None}
         self.assertEqual(plan["installed"], {"committed": nothing, "local": nothing})
         self.assertEqual(plan["agents_section"]["class"], "replace")
@@ -570,7 +570,7 @@ class JobsTest(unittest.TestCase):
         for job in ('{"stage": "new"}', "{}", '{"stage": ["build"]}', '{"stage": null}', "{", "[]", "", b"\xff",
                     "[" * 100_000, '{"stage": "merged", "n": ' + "9" * 10_000 + "}x"):
             self.assertEqual(blocked(self.plan(job)), [("bad-job", path)], job[:40])
-        for stage in ("needs-info", "needs-human", "merged", "rejected"):
+        for stage in ("needs-info", "needs-human", "spec-review", "merged", "rejected"):
             self.assertEqual(blocked(self.plan(json.dumps({"stage": stage}))), [], stage)
 
     def test_unreadable_job(self):
