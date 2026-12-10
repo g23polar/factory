@@ -92,14 +92,17 @@
   .flag.wait { color: var(--changes); }
   .card-top { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
   .num { font-family: var(--mono); font-size: 12px; color: var(--muted); }
-  .card-top .num { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* A long flag truncates the slug first, then itself; the job number always shows. */
+  .card-top .num { flex: none; white-space: nowrap; }
+  .card-top .slug { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .pulse {
-    width: 7px; height: 7px; border-radius: 50%; background: var(--active);
+    flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--active);
     animation: pulse 1.6s ease-in-out infinite;
   }
   .flag {
     margin-left: auto; font-size: 10px; font-weight: 600; letter-spacing: .06em;
     text-transform: uppercase; color: var(--human); white-space: nowrap;
+    flex: none; max-width: calc(100% - 40px); overflow: hidden; text-overflow: ellipsis;
   }
   .feature { font-size: 13px; line-height: 1.4; margin: 0 0 6px; }
   .links { display: flex; gap: 10px; font-family: var(--mono); font-size: 11px; }
@@ -394,7 +397,8 @@ function card(job, rounds) {
              data-job="${esc(job.id)}" tabindex="0">
       <div class="card-top">
         ${live ? '<span class="pulse" aria-label="running"></span>' : ''}
-        <span class="num">${esc(num)} · ${esc(slug.join('-'))}</span>
+        <span class="num">${esc(num)}</span>
+        <span class="num slug">· ${esc(slug.join('-'))}</span>
         ${flag}
       </div>
       <p class="feature">${esc(job.title)}</p>

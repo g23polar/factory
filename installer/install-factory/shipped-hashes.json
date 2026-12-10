@@ -85,7 +85,8 @@
     ],
     "factory/dashboard.html": [
       "99508421e333900965f8e2f5c5572fa1a7b78542189cd2abb6a5358ba43dbd95",
-      "9e133c51e1bf218f2eebc8f67190148c6b80dd84d757cb1b5b71b73160cad736"
+      "9e133c51e1bf218f2eebc8f67190148c6b80dd84d757cb1b5b71b73160cad736",
+      "b079436f8a700653226b33b8858a7d84105ab45c37e46ee97fa1bd463b08ecd5"
     ],
     "factory/tests/test_assign.py": [
       "e96449fd829c7688dd915f954b17b47920bd3968a02a973d33cc33fdeb73da22"
@@ -244,7 +245,8 @@
     ],
     "install-factory/template/factory/dashboard.html": [
       "99508421e333900965f8e2f5c5572fa1a7b78542189cd2abb6a5358ba43dbd95",
-      "9e133c51e1bf218f2eebc8f67190148c6b80dd84d757cb1b5b71b73160cad736"
+      "9e133c51e1bf218f2eebc8f67190148c6b80dd84d757cb1b5b71b73160cad736",
+      "b079436f8a700653226b33b8858a7d84105ab45c37e46ee97fa1bd463b08ecd5"
     ],
     "install-factory/template/factory/tests/test_assign.py": [
       "e96449fd829c7688dd915f954b17b47920bd3968a02a973d33cc33fdeb73da22"
