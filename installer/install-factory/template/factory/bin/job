@@ -8,11 +8,13 @@ orchestrator never improvises them.
 
 Usage:
   job queue                      what /factory run should do with each labeled issue
-  job create <issue>             new job for an open `factory` issue, with its worktree; prints the job id.
-                                 Refuses an issue GitHub lists as blocked by an open issue in this repo
+  job create <issue> [--auto]    new job for an open `factory` issue, with its worktree; prints the job id.
+                                 Refuses an issue GitHub lists as blocked by an open issue in this repo.
+                                 --auto marks it autonomous: it stops in spec-review after the spec
   job spawn <job> <agent> [--model M]   start a factory agent in its own Orca tab (task on stdin)
   job send <job> <agent>         give a running agent its next task, e.g. the builder's next round (stdin)
   job advance <job> <stage>      move a job to <stage>, or refuse
+  job approve-spec <job>         spec-review → build, starting round 1
   job merge <job>                APPROVE → sync with the base branch, gate, merge the PR
   job feedback <job>             needs-human → build, with your feedback (stdin) as feedback-<k>.md
   job reject <job>               needs-info or needs-human → rejected, with your reason (stdin) as rejection.md
@@ -47,7 +49,8 @@ MARKER = "<!-- factory -->"
 TRANSITIONS = {
     "intake": {"needs-info", "rejected", "spec"},
     "needs-info": {"intake", "rejected"},
-    "spec": {"build"},
+    "spec": {"build", "spec-review"},
+    "spec-review": {"build"},
     "build": {"gate", "needs-human"},
     "gate": {"review", "build", "needs-human"},
     "review": {"approve", "build", "needs-human"},
@@ -58,8 +61,10 @@ TRANSITIONS = {
 TERMINAL = {"merged", "rejected"}
 # Any unfinished job can move to merged once its PR is merged on GitHub,
 # whether the factory merged it or a person did mid-round.
-WAITING = {"needs-info", "needs-human"}
+WAITING = {"needs-info", "needs-human", "spec-review"}
+REJECTABLE = {"needs-info", "needs-human"}
 CONCURRENCY = CONFIG["concurrency"]
+AUTONOMY = {"poll_minutes": 10, "retries": 1, **(CONFIG.get("autonomy") or {})}
 
 
 class Refused(Exception):
@@ -180,7 +185,7 @@ ORCA_STATUS = {
     "intake": "in-progress", "needs-info": "in-review",
     "spec": "in-progress", "build": "in-progress", "gate": "in-progress",
     "review": "in-review", "approve": "in-review", "merging": "in-review",
-    "needs-human": "in-review",
+    "needs-human": "in-review", "spec-review": "in-review",
 }
 
 
@@ -378,10 +383,12 @@ def notify(title, message):
 
 
 def notify_waiting(job):
-    """The job now waits on the user: needs-info or needs-human."""
+    """The job now waits on the user: needs-info, needs-human or spec-review."""
     d = job_dir(job["id"])
     if job["stage"] == "needs-info":
         title, why = "Factory: needs info", "intake needs more detail on the issue"
+    elif job["stage"] == "spec-review":
+        title, why = "Factory: spec awaiting approval", f"run `job approve-spec {job['id']}` to start the build"
     else:
         title = "Factory: needs a human"
         lines = (d / "decision.md").read_text().split("\n")[1:] if (d / "decision.md").exists() else []
@@ -533,7 +540,12 @@ def next_round(job):
     job["reviews"] = {}
 
 
-def advance(job, stage):
+def autonomous(job):
+    return job.get("autonomous") is True
+
+
+def advance(job, stage, approved=False):
+    """`approved` is set only by `job approve-spec`, the one way out of spec-review."""
     old = job["stage"]
     require(stage in TRANSITIONS.get(old, set()) or (stage == "merged" and old not in TERMINAL),
             f"{job['id']}: {old} → {stage} is not a legal transition")
@@ -546,7 +558,7 @@ def advance(job, stage):
         if old == "needs-human":
             unlabel_needs_human(job)
 
-    elif stage == "rejected" and old in WAITING:
+    elif stage == "rejected" and old in REJECTABLE:
         require((d / "rejection.md").exists(), "use `job reject` to reject a waiting job")
         reason = (d / "rejection.md").read_text().split("\n", 1)[1].strip()
         comment("issue", job["issue"], f"### Factory: rejected\n\n{reason}")
@@ -587,7 +599,19 @@ def advance(job, stage):
         label("issue", job["issue"], remove=LABELS["needs_info"])
 
     elif old == "spec":
+        if autonomous(job):
+            require(stage == "spec-review", f"{job['id']} is autonomous: spec → spec-review, "
+                                            f"then `job approve-spec {job['id']}`")
+        else:
+            require(stage == "build", f"{job['id']} isn't autonomous: spec → build")
         require((d / "spec.md").exists(), "spec.md doesn't exist")
+        if stage == "build":
+            next_round(job)
+
+    elif old == "spec-review":
+        require(approved, f"use `job approve-spec {job['id']}` to start the build")
+        require((d / "spec.md").exists(), "spec.md doesn't exist")
+        require_slot(job["id"])
         next_round(job)
 
     elif old == "build" and stage == "gate":
@@ -710,7 +734,7 @@ def slugify(title):
     return "-".join(words) or "issue"
 
 
-def cmd_create(number):
+def cmd_create(number, auto=False):
     existing = [j for j in all_jobs() if j["issue"] == int(number)]
     if existing:
         die(f"issue #{number} already has job {existing[0]['id']} ({existing[0]['stage']})")
@@ -740,7 +764,7 @@ def cmd_create(number):
         "worktree": str(REPO / ".worktrees" / job_id),
         "stage": "intake", "round": 0, "round_limit": CONFIG["max_rounds"],
         "intake": None, "agents": None, "gate": None, "reviews": {},
-        "cost_usd": 0.0, "started": now(), "ended": None,
+        "cost_usd": 0.0, "started": now(), "ended": None, "autonomous": auto,
     }
     write_issue_md(job)
     save(job)  # recorded first: if the worktree fails, `job spawn` makes it later
@@ -931,6 +955,8 @@ def cmd_queue():
                 replied_rows.append(("resume", n, j["id"], j["stage"], "author replied"))
             else:
                 other_rows.append(("wait", n, j["id"], j["stage"], "waiting for the author"))
+        elif j["stage"] == "spec-review":
+            other_rows.append(("wait", n, j["id"], j["stage"], "spec awaiting approval"))
         elif j["stage"] == "needs-human":
             other_rows.append(("wait", n, j["id"], j["stage"], f"merge PR #{j['pr']}, or give feedback"
                                if j["pr"] else "give feedback"))
@@ -1067,8 +1093,15 @@ def cmd_feedback(job, text):
     print(f"{job['id']}: feedback-{k}.md, round {job['round']}")
 
 
+def cmd_approve_spec(job):
+    if job["stage"] != "spec-review":
+        die(f"{job['id']} is in {job['stage']}, not spec-review")
+    save(advance(job, "build", approved=True))
+    print(f"{job['id']}: {job['stage']} (round {job['round']})")
+
+
 def cmd_reject(job, text):
-    if job["stage"] not in WAITING:
+    if job["stage"] not in REJECTABLE:
         die(f"{job['id']} is in {job['stage']}, not needs-info or needs-human")
     if not text.strip():
         die("no reason on stdin")
@@ -1134,8 +1167,8 @@ def main(argv):
     try:
         if cmd == "queue" and not args:
             cmd_queue()
-        elif cmd == "create" and len(args) == 1 and args[0].isdigit():
-            cmd_create(args[0])
+        elif cmd == "create" and len(args) in (1, 2) and args[0].isdigit() and args[1:] in ([], ["--auto"]):
+            cmd_create(args[0], auto=len(args) == 2)
         elif cmd == "spawn" and len(args) in (2, 4) and (len(args) == 2 or args[2] == "--model"):
             cmd_spawn(resolve(args[0]), args[1], args[3] if len(args) == 4 else None, sys.stdin.read())
         elif cmd == "send" and len(args) == 2:
@@ -1144,6 +1177,8 @@ def main(argv):
             job = advance(sync(resolve(args[0])), args[1])
             save(sync(job))
             print(f"{job['id']}: {job['stage']} (round {job['round']})")
+        elif cmd == "approve-spec" and len(args) == 1:
+            cmd_approve_spec(sync(resolve(args[0])))
         elif cmd == "merge" and len(args) == 1:
             cmd_merge(resolve(args[0]))
         elif cmd == "feedback" and len(args) == 1:

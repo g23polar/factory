@@ -625,6 +625,7 @@ def default_config(answers, base_branch):
             "deny_surfaces": ["security"],
             "escalate_paths": list(answers.get("escalate_paths", [])),
         },
+        "autonomy": {"poll_minutes": 10, "retries": 1},
     }
 
 
