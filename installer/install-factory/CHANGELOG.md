@@ -10,6 +10,9 @@ Newest first. Each version has one section under a line that is exactly `## X.Y.
 - An autonomous job stops in the new `spec-review` stage after its spec. The stage waits on the user: it holds no concurrency slot, notifies, marks the Orca tab unread, shows as `wait` in `job queue` and as "spec awaiting approval" on the dashboard.
 - `job approve-spec <job>` moves a `spec-review` job to `build`, starting round 1. It is the only way out of `spec-review` besides a merged PR.
 
+### The installer
+- `update` counts a `spec-review` job as waiting, so it doesn't block an update.
+
 ## 3.3.0
 
 ### The installer
