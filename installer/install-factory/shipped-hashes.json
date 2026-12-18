@@ -32,6 +32,7 @@
       "72e3d46d2112ebc5ca9d350e7995b5e18b0e6815decc698b949da7538b4a241e"
     ],
     ".claude/skills/catchup/SKILL.md": [
+      "9c635c3a21e2f97b8bd99ee25a7a8129a839fe604c5b86f494855cd50862e974",
       "9f04f35e85fddd5e805886a112dabe6921a48dac341f18014be9f8a086a47f10",
       "d947cccb4a179496a289d0cf72d8bba8211071241554b720c880310e6d64eb47"
     ],
@@ -88,7 +89,8 @@
     "factory/dashboard.html": [
       "99508421e333900965f8e2f5c5572fa1a7b78542189cd2abb6a5358ba43dbd95",
       "9e133c51e1bf218f2eebc8f67190148c6b80dd84d757cb1b5b71b73160cad736",
-      "b079436f8a700653226b33b8858a7d84105ab45c37e46ee97fa1bd463b08ecd5"
+      "b079436f8a700653226b33b8858a7d84105ab45c37e46ee97fa1bd463b08ecd5",
+      "df527b8c99c6769d3a3ea7bb284766ccbf84ec4e466bb5c3f033a3de796d058a"
     ],
     "factory/tests/test_assign.py": [
       "e96449fd829c7688dd915f954b17b47920bd3968a02a973d33cc33fdeb73da22"
@@ -207,6 +209,7 @@
       "72e3d46d2112ebc5ca9d350e7995b5e18b0e6815decc698b949da7538b4a241e"
     ],
     "install-factory/template/factory-skill/catchup/SKILL.md": [
+      "9c635c3a21e2f97b8bd99ee25a7a8129a839fe604c5b86f494855cd50862e974",
       "9f04f35e85fddd5e805886a112dabe6921a48dac341f18014be9f8a086a47f10",
       "d947cccb4a179496a289d0cf72d8bba8211071241554b720c880310e6d64eb47"
     ],
@@ -255,7 +258,8 @@
     "install-factory/template/factory/dashboard.html": [
       "99508421e333900965f8e2f5c5572fa1a7b78542189cd2abb6a5358ba43dbd95",
       "9e133c51e1bf218f2eebc8f67190148c6b80dd84d757cb1b5b71b73160cad736",
-      "b079436f8a700653226b33b8858a7d84105ab45c37e46ee97fa1bd463b08ecd5"
+      "b079436f8a700653226b33b8858a7d84105ab45c37e46ee97fa1bd463b08ecd5",
+      "df527b8c99c6769d3a3ea7bb284766ccbf84ec4e466bb5c3f033a3de796d058a"
     ],
     "install-factory/template/factory/tests/test_assign.py": [
       "e96449fd829c7688dd915f954b17b47920bd3968a02a973d33cc33fdeb73da22"
