@@ -60,7 +60,8 @@ class OrcaViewTest(unittest.TestCase):
 
     def test_status_mapping(self):
         for stage, status in [("spec", "in-progress"), ("build", "in-progress"), ("gate", "in-progress"),
-                              ("approve", "in-review"), ("merging", "in-review"), ("needs-human", "in-review")]:
+                              ("approve", "in-review"), ("merging", "in-review"), ("needs-human", "in-review"),
+                              ("failed", "in-review")]:
             self.calls.clear()
             self.mod.orca_sync(job(self.tmp, stage=stage))
             (args,) = self.args_of(("worktree", "set"))
