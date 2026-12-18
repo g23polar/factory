@@ -128,6 +128,7 @@ LABELS = {
     "factory": ("0E8A16", "Queued for the software factory"),
     "factory:needs-info": ("FBCA04", "Factory is waiting for the author"),
     "factory:needs-human": ("D93F0B", "Factory escalated this job to a human"),
+    "factory:failed": ("B60205", "Factory gave up on this job"),
 }
 
 GITIGNORE_LINES = [".claude", "CLAUDE.md", "/factory/jobs/", "/.worktrees/"]
@@ -148,7 +149,7 @@ BACKUPS = ".claude/factory-backups"
 # Job stages of template/factory/bin/job.
 RUNNING_STAGES = {"intake", "spec", "build", "gate", "review", "approve", "merging"}
 WAITING_STAGES = {"needs-info", "needs-human", "spec-review"}
-TERMINAL_STAGES = {"merged", "rejected"}
+TERMINAL_STAGES = {"merged", "rejected", "failed"}
 
 # Limits of `update` on what it compares; larger files count as edited.
 MAX_FILE = 1024 * 1024
@@ -613,7 +614,8 @@ def default_config(answers, base_branch):
         "max_rounds": int(answers.get("max_rounds", 3)),
         "base_branch": answers.get("base_branch") or base_branch,
         "merge_method": "merge",
-        "labels": {"queue": "factory", "needs_info": "factory:needs-info", "needs_human": "factory:needs-human"},
+        "labels": {"queue": "factory", "needs_info": "factory:needs-info", "needs_human": "factory:needs-human",
+                   "failed": "factory:failed"},
         "routing": {"low": {"code": "opus"}, "medium": {"code": "opus"}, "high": {"code": "opus"}},
         "surface_reviewers": {"ui": {"ux": "sonnet", "ui": "opus"}, "security": {"security": "opus"}},
         "protected_paths": ["factory/checks.sh", "factory/config.json", "factory/bin/*", "factory/tests/*",
