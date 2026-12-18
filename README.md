@@ -338,6 +338,11 @@ When the factory may merge without a human:
 }
 ```
 
+#### `autonomy`
+Type: `object`. Default: `{"poll_minutes": 10, "retries": 1}`
+
+Reserved for autonomous mode. Nothing uses these values yet.
+
 #### `factory/checks.sh`
 The gate's commands, generated from your answers. Each step has a time limit. Steps that
 use a shared resource run through `factory/bin/locked`.
