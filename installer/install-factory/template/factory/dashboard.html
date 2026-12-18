@@ -87,6 +87,7 @@
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--human) 40%, transparent),
                 0 8px 24px -12px color-mix(in srgb, var(--human) 60%, transparent);
   }
+  .card.failed { border: 1px dashed var(--human); box-shadow: none; }
   .card.done { opacity: .72; }
   .card.rejected .feature { text-decoration: line-through; text-decoration-color: var(--faint); }
   .flag.wait { color: var(--changes); }
@@ -293,7 +294,7 @@ const COLUMNS = [
   { label: 'Build', who: 'builder · gate', stages: ['build', 'gate'] },
   { label: 'Review', who: 'routed reviewers', stages: ['review'] },
   { label: 'Approve', who: 'approver · merge', stages: ['approve', 'merging'] },
-  { label: 'Needs human', who: 'you', stages: ['needs-human'], cls: 'human' },
+  { label: 'Needs human', who: 'you', stages: ['needs-human', 'failed'], cls: 'human' },
   { label: 'Done', who: 'merged · rejected', stages: ['merged', 'rejected'], cls: 'merged-col' },
 ]
 const STAGES = new Set(COLUMNS.flatMap((c) => c.stages))
@@ -377,12 +378,24 @@ function links(job) {
   return out.join('')
 }
 
-function card(job, rounds) {
+// The reason is the first non-empty line after failed.md's "From …" line.
+async function failedReason(job) {
+  let lines
+  try { lines = (await fetchText(`jobs/${job.id}/failed.md`)).split('\n') } catch { return null }
+  const from = lines.findIndex((l) => l.startsWith('From '))
+  const reason = from === -1 ? undefined : lines.slice(from + 1).find((l) => l.trim())
+  if (!reason) return null
+  const r = reason.trim()
+  return r.length > 140 ? r.slice(0, 139) + '…' : r
+}
+
+function card(job, rounds, reason) {
   const live = LIVE.has(job.stage)
   const human = job.stage === 'needs-human'
   const done = job.stage === 'merged' || job.stage === 'rejected'
   const [num, ...slug] = job.id.split('-')
-  const flag = human ? '<span class="flag">your call</span>'
+  const flag = human ? `<span class="flag">${job.autonomous === true ? 'parked · auto' : 'your call'}</span>`
+    : job.stage === 'failed' ? '<span class="flag">failed</span>'
     : job.stage === 'needs-info' ? '<span class="flag wait">asked author</span>'
     : job.stage === 'spec-review' ? '<span class="flag wait">spec awaiting approval</span>'
     : job.stage === 'rejected' ? '<span class="flag wait">rejected</span>' : ''
@@ -392,6 +405,9 @@ function card(job, rounds) {
     `<span>$${Number(job.cost_usd).toFixed(2)}</span>`,
     `<span>${elapsed(job)}</span>`,
   ].join('')
+  const hint = human ? `<div class="hint">${job.pr ? `merge PR #${job.pr} to approve<br>` : ''}or give feedback: /factory &lt;anything&gt;</div>`
+    : job.stage === 'spec-review' ? `<div class="hint">approve: factory/bin/job approve-spec ${esc(job.id)}<br>or give feedback: /factory &lt;anything&gt;</div>`
+    : job.stage === 'failed' ? `<div class="hint">${reason === null ? 'see failed.md' : esc(reason)}</div>` : ''
   return `
     <article class="card ${live ? 'live' : ''} ${human ? 'human' : ''} ${done ? 'done' : ''} ${job.stage}"
              data-job="${esc(job.id)}" tabindex="0">
@@ -405,7 +421,7 @@ function card(job, rounds) {
       <div class="links">${links(job)}</div>
       ${rounds.length ? `<div class="rounds">${rounds.join('')}</div>` : ''}
       <div class="meta">${meta}</div>
-      ${human ? `<div class="hint">${job.pr ? `merge PR #${job.pr} to approve<br>` : ''}or give feedback: /factory &lt;anything&gt;</div>` : ''}
+      ${hint}
     </article>`
 }
 
@@ -416,7 +432,8 @@ async function render() {
     if (!STAGES.has(job.stage)) { problems.push(`Job ${job.id} has unknown stage "${job.stage}"`); continue }
     const rounds = []
     for (let n = 1; n <= job.round; n++) rounds.push(roundRow(job, n, await roundVerdicts(job, n)))
-    cards.get(COLUMNS.find((c) => c.stages.includes(job.stage))).push(card(job, rounds))
+    const reason = job.stage === 'failed' ? await failedReason(job) : null
+    cards.get(COLUMNS.find((c) => c.stages.includes(job.stage))).push(card(job, rounds, reason))
   }
   // Newest first within a column.
   const html = COLUMNS.map((c) => `
@@ -479,7 +496,7 @@ async function listFiles(dir) {
   return out
 }
 
-const ORDER = ['issue.md', 'intake.md', 'spec.md', 'build.md', 'decision.md', 'rejection.md']
+const ORDER = ['issue.md', 'intake.md', 'spec.md', 'build.md', 'decision.md', 'failed.md', 'rejection.md']
 const ROUND_ORDER = ['checks', 'review-code', 'review-security', 'review-ux', 'review-ui', 'merge-checks']
 
 function fileRank(path) {
@@ -499,7 +516,7 @@ function sortFiles(files) {
 function tone(first) {
   if (/^(VERDICT:\s*PASS|GATE:\s*PASS|APPROVE|STATUS:\s*READY|DECISION:\s*ACCEPT)$/.test(first)) return 'good'
   if (/^(VERDICT:\s*CHANGES|DECISION:\s*NEEDS-INFO)$/.test(first)) return 'warn'
-  if (/^(ESCALATE|REJECTED|STATUS:\s*BLOCKED|GATE:\s*FAIL|DECISION:\s*REJECT)$/.test(first)) return 'stop'
+  if (/^(ESCALATE|REJECTED|FAILED|STATUS:\s*BLOCKED|GATE:\s*FAIL|DECISION:\s*REJECT)$/.test(first)) return 'stop'
   return null
 }
 
