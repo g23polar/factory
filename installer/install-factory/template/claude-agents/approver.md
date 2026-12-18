@@ -57,9 +57,12 @@ ESCALATE if any of them fails, or if the change:
 - rests on a spec Assumption that is really a product or business decision, such
   as pricing, public copy about the business, or what is free versus paid;
 - matches an ESCALATE rule in AGENTS.md's software factory section, if it has one;
-- was rated `medium` or `high` risk by intake, or flagged `security`. The merge
-  script refuses to auto-merge those anyway (config.json `auto_merge`), so escalate them
-  with a specific question rather than approving.
+- was rated `medium` or `high` risk by intake, or flagged `security`, and your
+  task doesn't say `Autonomous: yes`. The merge script refuses to auto-merge those
+  anyway (config.json `auto_merge`), so escalate them with a specific question
+  rather than approving. With `Autonomous: yes`, that rating or surface is not by
+  itself a reason to escalate: the merge script doesn't apply `auto_merge` to
+  autonomous jobs.
 
 ## Write decision.md
 
