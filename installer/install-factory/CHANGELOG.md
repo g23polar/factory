@@ -2,13 +2,20 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
-## 3.6.0
+## 3.7.0
 
 ### The factory
 - `job merge` doesn't apply config.json `auto_merge` (risk, `deny_surfaces`, `escalate_paths`) to an autonomous job: it merges on every APPROVE. Syncing with the base, the merge gate and every `needs-human` on a conflict, failed gate or failed merge still apply. Other jobs keep the policy.
 - `bin/job` ends the task header of an autonomous job's agents with `Autonomous: yes.`, in both `job spawn` and `job send`.
 - The approver escalates on a `medium` or `high` risk rating or a `security` surface only when its task doesn't say `Autonomous: yes`. Its other ESCALATE rules apply to every job, and an ESCALATE still goes to `needs-human` with the `factory:needs-human` label.
 - AGENTS.md's local policy paragraph says what autonomous jobs skip at merge and what still holds.
+
+## 3.6.0
+
+### The factory
+- The dashboard knows the `failed` stage: a failed job shows in the "Needs human" column as a card with a dashed red border, the flag `failed` and the reason from `failed.md`, instead of the "unknown stage" banner. The drawer lists `failed.md` with the job files and marks it red.
+- A `spec-review` card names the approve command, `factory/bin/job approve-spec <job>`, and the feedback command. A `needs-human` card from an autonomous run is flagged `parked · auto`.
+- `/catchup` reads `autonomous`, `retries`, `failed.md` and the spec summary of a job awaiting approval. "Needs you" lists specs awaiting approval, failed jobs with their reason, and PRs parked from autonomous runs; "Failed or rejected" no longer repeats failed jobs.
 
 ## 3.5.0
 
