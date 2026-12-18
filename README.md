@@ -297,7 +297,7 @@ Type: `string`. Default: `"merge"`
 How approved PRs are merged with `gh pr merge`.
 
 #### `labels`
-Type: `object`. Default: `{"queue": "factory", "needs_info": "factory:needs-info", "needs_human": "factory:needs-human"}`
+Type: `object`. Default: `{"queue": "factory", "needs_info": "factory:needs-info", "needs_human": "factory:needs-human", "failed": "factory:failed"}`
 
 The GitHub labels used as job state. The installer creates them.
 
@@ -341,7 +341,7 @@ When the factory may merge without a human:
 #### `autonomy`
 Type: `object`. Default: `{"poll_minutes": 10, "retries": 1}`
 
-Reserved for autonomous mode. Nothing uses these values yet.
+Settings for autonomous jobs (`job create <issue> --auto`). `retries` is the number of fresh builder retries (`job retry <job>`) a stalled autonomous job gets before `job advance <job> failed`. `poll_minutes` is still unused.
 
 #### `factory/checks.sh`
 The gate's commands, generated from your answers. Each step has a time limit. Steps that

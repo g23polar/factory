@@ -22,7 +22,9 @@ to be off: `job notify` and the needs-info/needs-human moves are the factory's a
 code or PRs here, except a quick change the user starts with `/factory hack`, which the
 orchestrator commits straight to the base branch after `checks.sh` passes.
 A job created with `factory/bin/job create <issue> --auto` stops in `spec-review` after
-its spec until the user runs `factory/bin/job approve-spec <id>`.
+its spec until the user runs `factory/bin/job approve-spec <id>`. A stalled autonomous job gets up to
+`autonomy.retries` fresh build rounds with `factory/bin/job retry <id>`, then moves to `failed` (label
+`factory:failed`, PR left as a draft) with `factory/bin/job advance <id> failed` and a reason on stdin.
 
 Every checkout of this repo on the machine shares its test resources. Run anything that
 uses a shared one through `factory/bin/locked --max <seconds> <resource> <cmd>` (e.g.
