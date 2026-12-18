@@ -264,6 +264,13 @@ class FactoryV2Test(unittest.TestCase):
         self.assertIn("`blocked`", skill)
         self.assertIn("blocked", (repo / ".claude/skills/catchup/SKILL.md").read_text())
 
+    def test_skill_and_agents_md_document_autonomous_mode(self):
+        repo = self.repo
+        for path in (".claude/skills/factory/SKILL.md", "AGENTS.md"):
+            text = (repo / path).read_text()
+            self.assertIn("/factory run --auto", text)
+            self.assertIn("/factory approve", text)
+
     def test_detect_reports_orca(self):
         repo = make_repo()
         out = json.loads(run_installer("detect", str(repo)).stdout)
