@@ -615,9 +615,11 @@ class JobsTest(unittest.TestCase):
             if isinstance(node, ast.Assign) and node.targets[0].id in ("TRANSITIONS", "TERMINAL", "WAITING"):
                 values[node.targets[0].id] = ast.literal_eval(node.value)
         stages = set(values["TRANSITIONS"]).union(*values["TRANSITIONS"].values()) | values["TERMINAL"]
-        self.assertEqual(MOD.TERMINAL_STAGES, values["TERMINAL"])
+        # failed keeps its worktree, so bin/job doesn't count it as TERMINAL, but nothing runs in it.
+        self.assertIn("failed", stages)
+        self.assertEqual(MOD.TERMINAL_STAGES, values["TERMINAL"] | {"failed"})
         self.assertEqual(MOD.WAITING_STAGES, values["WAITING"])
-        self.assertEqual(MOD.RUNNING_STAGES, stages - values["TERMINAL"] - values["WAITING"])
+        self.assertEqual(MOD.RUNNING_STAGES, stages - MOD.TERMINAL_STAGES - values["WAITING"])
 
 
 class ReadOnlyTest(unittest.TestCase):
