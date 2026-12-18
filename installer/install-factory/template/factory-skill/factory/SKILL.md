@@ -373,10 +373,14 @@ For autonomous jobs, also:
 - `spec-review` waits for `/factory approve <n>`; don't resume it. The exception is
   an unfinished revision whose spec-writer is gone (see **/factory approve <n>**).
 - `failed` is never resumed.
-- `build` in the first round after a `job retry` (`retries` above 0, and
-  `round_limit` is `<N>` + `max_rounds` - 1) gets a newly spawned builder with the
+- `build` in the first round after a `job retry` gets a newly spawned builder with the
   task in **Stalled jobs**, unless one was already dispatched for this round
-  (`dispatches.builder.title` is `builder r<N>`).
+  (`dispatches.builder.title` is `builder r<N>`). It is that round only when all of
+  these hold: `retries` is above 0, `round_limit` is `<N>` + `max_rounds` - 1, and round
+  `<N-1>` stalled (`round-<N-1>/` has `build-blocked.md`, a `checks.md` with
+  `GATE: FAIL`, or a review with `VERDICT: CHANGES`). Without a stalled round `<N-1>`,
+  the user's feedback started the round: resume it as any other `build`, with
+  `feedback-<k>.md`.
 
 After a restart, the user types `/factory run --auto` again and the run resumes
 from disk.
@@ -472,8 +476,8 @@ Until the revision reports:
   **build** when the revision reports.
 - Hold more feedback and say so. When the revision reports, spawn the spec-writer
   again with it, before any approval or build.
-- In a restarted session, check the `spec-writer` dispatch with `worker-show`. If it is
-  still out, wait for it. If it is gone, spawn the spec-writer again with the same
+- In a restarted session, or when the spawn of the revision failed, check the
+  `spec-writer` dispatch with `worker-show`. If it is still out, wait for it. If it is gone, spawn the spec-writer again with the same
   feedback, copied from `task-spec-writer.md`.
 
 ## /factory run <n>
