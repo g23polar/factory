@@ -2,6 +2,14 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.6.0
+
+### The factory
+- `job merge` doesn't apply config.json `auto_merge` (risk, `deny_surfaces`, `escalate_paths`) to an autonomous job: it merges on every APPROVE. Syncing with the base, the merge gate and every `needs-human` on a conflict, failed gate or failed merge still apply. Other jobs keep the policy.
+- `bin/job` ends the task header of an autonomous job's agents with `Autonomous: yes.`, in both `job spawn` and `job send`.
+- The approver escalates on a `medium` or `high` risk rating or a `security` surface only when its task doesn't say `Autonomous: yes`. Its other ESCALATE rules apply to every job, and an ESCALATE still goes to `needs-human` with the `factory:needs-human` label.
+- AGENTS.md's local policy paragraph says what autonomous jobs skip at merge and what still holds.
+
 ## 3.5.0
 
 ### The factory
