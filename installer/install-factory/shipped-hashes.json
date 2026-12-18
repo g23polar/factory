@@ -2,6 +2,7 @@
   "format": 1,
   "repo_files": {
     ".claude/agents/approver.md": [
+      "725f6ed995b65b4c275ca71c344f0e727c62694413187b1df7d8dca3c8b317ea",
       "8ceda3e886992a9ad114be3b5317f0024a70992684d750faa1a880a2f0b92373",
       "ee56455108fdf457170ed3442f008d85a8b91bf52309ca8b00d15d12c06f2b15"
     ],
@@ -48,6 +49,7 @@
     ],
     "AGENTS.md#software-factory": [
       "5ead24d642481f0d56e68f6c8a2f77e9ae98f49548c87d845eb58a8f88a70c79",
+      "73b0becc63d4c0d2e53eef6361d89fa50f78f16aa1862fab8150a95898aec25a",
       "9363ca3b9fee8b852a7309c312bb7551f6372937d1c6c711bac9148452e3d7ce",
       "a29bb177f8eabe6dfd508231597f8f9ad7068c0c67dd36a771274c4a75f94129",
       "b636d4d82eb09d975c09c19af86150bc40767c217afed317b27ff4f1c27425c6",
@@ -58,6 +60,7 @@
       "5acf7d94497a3ca0158108f620ae98ee46f08cdba9cf39e49edf02794bf747f7"
     ],
     "factory/bin/job": [
+      "10310bddce6fef3c0388846396452e6897d2c5472f135df4a4e13c92faa190d5",
       "1751b83448e7013085066f2408f03fea8691c80a0c065903164fa74a9bfb3059",
       "1e3738604c1465be6ad03d80e6bfd9f108ec418f2420475a92dac8f24eb56306",
       "23f0d4fc89b907251a627dbdde09948c39a80c2ac394053bfd1b2aa18dc8b899",
@@ -97,6 +100,9 @@
     ],
     "factory/tests/test_auto_merge.py": [
       "27fc345790fabe3f6e6d6f85d60ac75d7bdc70b3c223ee9b4b2f3d04b021ea3d"
+    ],
+    "factory/tests/test_autonomous_merge.py": [
+      "d7908ca3bb7d6645ae9462eb00b3a477991e42908b09cac0d4ae7bf23a21d5a6"
     ],
     "factory/tests/test_blockers.py": [
       "a563913bf2fe4016c6ab89dca07fa5a16858f208b4692e403f3b745630dda39c"
@@ -172,6 +178,7 @@
     ],
     "install-factory/template/AGENTS-factory-section.md": [
       "5ead24d642481f0d56e68f6c8a2f77e9ae98f49548c87d845eb58a8f88a70c79",
+      "73b0becc63d4c0d2e53eef6361d89fa50f78f16aa1862fab8150a95898aec25a",
       "9363ca3b9fee8b852a7309c312bb7551f6372937d1c6c711bac9148452e3d7ce",
       "a29bb177f8eabe6dfd508231597f8f9ad7068c0c67dd36a771274c4a75f94129",
       "b636d4d82eb09d975c09c19af86150bc40767c217afed317b27ff4f1c27425c6",
@@ -179,6 +186,7 @@
       "e1e3ee3daf37897abec42addf6791f984fd9bbe7bc4ce148a6a85ba25727774a"
     ],
     "install-factory/template/claude-agents/approver.md": [
+      "725f6ed995b65b4c275ca71c344f0e727c62694413187b1df7d8dca3c8b317ea",
       "8ceda3e886992a9ad114be3b5317f0024a70992684d750faa1a880a2f0b92373",
       "ee56455108fdf457170ed3442f008d85a8b91bf52309ca8b00d15d12c06f2b15"
     ],
@@ -227,6 +235,7 @@
       "5acf7d94497a3ca0158108f620ae98ee46f08cdba9cf39e49edf02794bf747f7"
     ],
     "install-factory/template/factory/bin/job": [
+      "10310bddce6fef3c0388846396452e6897d2c5472f135df4a4e13c92faa190d5",
       "1751b83448e7013085066f2408f03fea8691c80a0c065903164fa74a9bfb3059",
       "1e3738604c1465be6ad03d80e6bfd9f108ec418f2420475a92dac8f24eb56306",
       "23f0d4fc89b907251a627dbdde09948c39a80c2ac394053bfd1b2aa18dc8b899",
@@ -266,6 +275,9 @@
     ],
     "install-factory/template/factory/tests/test_auto_merge.py": [
       "27fc345790fabe3f6e6d6f85d60ac75d7bdc70b3c223ee9b4b2f3d04b021ea3d"
+    ],
+    "install-factory/template/factory/tests/test_autonomous_merge.py": [
+      "d7908ca3bb7d6645ae9462eb00b3a477991e42908b09cac0d4ae7bf23a21d5a6"
     ],
     "install-factory/template/factory/tests/test_blockers.py": [
       "a563913bf2fe4016c6ab89dca07fa5a16858f208b4692e403f3b745630dda39c"

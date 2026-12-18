@@ -37,7 +37,8 @@ Auto-merge is opt-in and narrow. By default only `low`-risk jobs without a secur
 can merge without a person, and only when they touch no path you've marked for escalation
 (for example `src/payments/*` or `.github/*`). Everything else is labelled
 `factory:needs-human`, with the approver's reasoning attached to the PR. To make every PR wait
-for a person, add `*` to `escalate_paths`.
+for a person, add `*` to `escalate_paths`. Autonomous jobs (`job create <issue> --auto`) are
+the exception: they skip these rules and merge whenever the approver approves.
 
 **Open-source maintainers: triaging contributions safely.**
 Issue text is untrusted input, so it is handled that way. The intake agent, which reads the
@@ -329,6 +330,8 @@ When the factory may merge without a human:
 - `max_risk`: the highest intake risk that may auto-merge (`low`, `medium` or `high`).
 - `deny_surfaces`: surfaces that always need a human.
 - `escalate_paths`: glob patterns. A diff that touches any of them needs a human. `"*"` makes every PR wait for a person.
+
+None of these apply to autonomous jobs (`job create <issue> --auto`): they merge on every APPROVE. The approver's ESCALATE, `protected_paths`, syncing with the base and the merge gate still apply to them.
 
 ```json
 "auto_merge": {

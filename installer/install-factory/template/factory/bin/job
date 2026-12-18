@@ -896,7 +896,8 @@ def worker_footer(job, agent):
 
 def job_header(job):
     return (f"Job: {job['id']}. Job folder: {job_dir(job['id'])}/. Main checkout: {REPO}. "
-            f"Worktree: {job['worktree']}. Branch: {job['branch']}. Base: origin/{BASE}. Issue: #{job['issue']}.")
+            f"Worktree: {job['worktree']}. Branch: {job['branch']}. Base: origin/{BASE}. Issue: #{job['issue']}."
+            + (" Autonomous: yes." if autonomous(job) else ""))
 
 
 def orca_strict(*args):
@@ -1132,7 +1133,8 @@ def cmd_merge(job):
         print(f"{job['id']}: needs-human: {why.splitlines()[0]}")
 
     git(job, "fetch", "origin", BASE)
-    blockers = auto_merge_blockers(job)
+    # An autonomous job merges on every APPROVE: the auto_merge policy is for the rest.
+    blockers = [] if autonomous(job) else auto_merge_blockers(job)
     if blockers:
         return fail("The approver approved, but this repo's auto-merge policy "
                     "(config.json `auto_merge`) needs a human to merge it:\n\n"

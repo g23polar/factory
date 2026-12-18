@@ -36,6 +36,9 @@ later, never bypass it. `--max` is the kill guard: past it the whole run is kill
 Local policy (`factory/config.json` `auto_merge`, enforced by `factory/bin/job merge`):
 the factory merges a PR by itself only when intake rated it `low` risk, it has no
 `security` surface, and its diff touches no `escalate_paths` pattern. Everything
-else waits for a human, labeled `factory:needs-human`. `factory/bin/`,
+else waits for a human, labeled `factory:needs-human`. Autonomous jobs (`job create
+--auto`) skip these risk, surface and `escalate_paths` rules and merge on every
+APPROVE; `protected_paths`, syncing with the base and the merge gate still hold, and
+an ESCALATE still waits for a human with `factory:needs-human`. `factory/bin/`,
 `factory/tests/`, `factory/checks.sh` and `factory/config.json` are protected: no
 job may change them.
