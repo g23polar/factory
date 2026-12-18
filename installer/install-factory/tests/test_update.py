@@ -570,7 +570,7 @@ class JobsTest(unittest.TestCase):
         for job in ('{"stage": "new"}', "{}", '{"stage": ["build"]}', '{"stage": null}', "{", "[]", "", b"\xff",
                     "[" * 100_000, '{"stage": "merged", "n": ' + "9" * 10_000 + "}x"):
             self.assertEqual(blocked(self.plan(job)), [("bad-job", path)], job[:40])
-        for stage in ("needs-info", "needs-human", "spec-review", "merged", "rejected"):
+        for stage in ("needs-info", "needs-human", "spec-review", "failed", "merged", "rejected"):
             self.assertEqual(blocked(self.plan(json.dumps({"stage": stage}))), [], stage)
 
     def test_unreadable_job(self):
@@ -615,9 +615,11 @@ class JobsTest(unittest.TestCase):
             if isinstance(node, ast.Assign) and node.targets[0].id in ("TRANSITIONS", "TERMINAL", "WAITING"):
                 values[node.targets[0].id] = ast.literal_eval(node.value)
         stages = set(values["TRANSITIONS"]).union(*values["TRANSITIONS"].values()) | values["TERMINAL"]
-        self.assertEqual(MOD.TERMINAL_STAGES, values["TERMINAL"])
+        # failed keeps its worktree, so bin/job doesn't count it as TERMINAL, but nothing runs in it.
+        self.assertIn("failed", stages)
+        self.assertEqual(MOD.TERMINAL_STAGES, values["TERMINAL"] | {"failed"})
         self.assertEqual(MOD.WAITING_STAGES, values["WAITING"])
-        self.assertEqual(MOD.RUNNING_STAGES, stages - values["TERMINAL"] - values["WAITING"])
+        self.assertEqual(MOD.RUNNING_STAGES, stages - MOD.TERMINAL_STAGES - values["WAITING"])
 
 
 class ReadOnlyTest(unittest.TestCase):
@@ -1535,7 +1537,7 @@ class ApplyJobsTest(unittest.TestCase):
         for job in ('{"stage": "new"}', "{"):
             write(self.repo, path, job)
             self.refused(f"bad-job {path}: ")
-        for stage in ("needs-info", "needs-human", "merged", "rejected"):
+        for stage in ("needs-info", "needs-human", "failed", "merged", "rejected"):
             repo = installed_repo()
             write(repo, path, json.dumps({"stage": stage}))
             self.assertEqual(apply(repo, answers_for(repo, self.mod), self.mod)[0], 0, stage)

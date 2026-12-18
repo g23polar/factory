@@ -2,6 +2,18 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.5.0
+
+### The factory
+- Autonomous jobs count retries: `job create` writes `"retries": 0`, and the limit is `config.json` `autonomy.retries` (default 1).
+- `job retry <job>` gives a stalled autonomous job (blocked build, or a failed gate or reviews wanting changes in the last round) a fresh build round with a new `max_rounds` allowance. A blocked `build.md` moves to `round-<n>/build-blocked.md`. It refuses once the retries are used up.
+- The new `failed` stage: `job advance <job> failed`, with the reason on stdin, ends a stalled autonomous job with no retry left. It writes `failed.md`, comments on the issue and adds the `factory:failed` label to the issue and PR. The PR stays a draft and the worktree stays. A failed job holds no slot, shows as `skip` in `job queue`, and only leaves for `merged`, which removes the label.
+- `config.json` `labels` gains `"failed": "factory:failed"`; `bin/job` falls back to that name when the key is missing.
+
+### The installer
+- Creates the `factory:failed` label.
+- `update` counts a `failed` job as finished, so it doesn't block an update.
+
 ## 3.4.0
 
 ### The factory
