@@ -21,8 +21,11 @@ orchestrator only with `worker_done`. Orca's own "agent needs input" alert is me
 to be off: `job notify` and the needs-info/needs-human moves are the factory's alerts. Nothing outside the factory builds
 code or PRs here, except a quick change the user starts with `/factory hack`, which the
 orchestrator commits straight to the base branch after `checks.sh` passes.
-A job created with `factory/bin/job create <issue> --auto` stops in `spec-review` after
-its spec until the user runs `factory/bin/job approve-spec <id>`. A stalled autonomous job gets up to
+`/factory run --auto` runs the same queue unattended: it keeps polling for new issues and creates
+autonomous jobs. A job created that way, with `factory/bin/job create <issue> --auto`, stops in
+`spec-review` after its spec until the user types `/factory approve <n>` (or runs
+`factory/bin/job approve-spec <id>`). Where other agents would ask the user, agents on autonomous jobs
+decide and record each assumption in the file they write. A stalled autonomous job gets up to
 `autonomy.retries` fresh build rounds with `factory/bin/job retry <id>`, then moves to `failed` (label
 `factory:failed`, PR left as a draft) with `factory/bin/job advance <id> failed` and a reason on stdin.
 

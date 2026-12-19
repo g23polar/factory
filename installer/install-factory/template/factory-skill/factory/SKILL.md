@@ -1,6 +1,6 @@
 ---
 name: factory
-description: Run the software factory on GitHub issues. Use when the user types /factory run, /factory run <n>, /factory hack <n|text>, or /factory followed by anything else (a question, feedback on a job, or a new feature). The session that runs it becomes the one orchestrator for every job.
+description: Run the software factory on GitHub issues. Use when the user types /factory run, /factory run --auto, /factory run <n>, /factory approve <n>, /factory hack <n|text>, or /factory followed by anything else (a question, feedback on a job, or a new feature). The session that runs it becomes the one orchestrator for every job.
 ---
 
 # Factory
@@ -15,7 +15,9 @@ tell the user; never work around it.
 
 ```
 /factory run          drain the queue: every open `factory` issue, `concurrency` at a time; also resumes
+/factory run --auto   the same queue, unattended: jobs it creates wait only for your approval of their spec, and it keeps polling
 /factory run <n>      run one issue now
+/factory approve <n>  approve the spec of issue #n's autonomous job and start its build
 /factory hack <n>     make the change issue #n describes yourself, straight on the base branch
 /factory hack <text>  file an issue from the text, then make it yourself the same way
 /factory <anything>   talk to the factory: ask about jobs, give feedback, file a feature
@@ -33,7 +35,8 @@ only direct calls are `orca orchestration run-current --json` (to learn the run
 id), the background waiter
 `orca orchestration check --run <run> --wait --timeout-ms 3600000 --json`,
 and `orca orchestration check --run <run> --json` when a typed notice arrives
-(see **Waiting**).
+(see **Waiting**). For `--auto` cycles and unfinished spec revisions there is one more,
+read-only: `orca orchestration worker-show --dispatch <id> --json`.
 
 ## The pipeline
 
@@ -52,6 +55,14 @@ approver (opus)    → APPROVE: sync origin/<base>, gate, gh pr merge
 A job has at most `max_rounds` build rounds (`config.json`); a round is one
 build → gate → review pass. `factory/bin/job advance` sends the job to
 `needs-human` instead of another round when the last one fails.
+
+**Autonomous jobs** (`"autonomous": true` in `job.json`, set by
+`job create <n> --auto`) differ in four places: the spec waits in `spec-review`
+for `/factory approve <n>`, agents decide instead of asking, silent workers are
+handled by you, and a stalled job is retried and then `failed` instead of going
+to `needs-human`. At each of those steps read `autonomous` from that job's
+`job.json`; never infer it from the command that started the run. Everything not
+marked for autonomous jobs or `--auto` applies to every job.
 
 ## Files
 
@@ -75,7 +86,9 @@ through the scripts, or in a quick change the user starts with `/factory hack`.
 <repo>/factory/jobs/<job-id>/build.md
 <repo>/factory/jobs/<job-id>/round-<N>/checks.md        the gate's verdict for round N
 <repo>/factory/jobs/<job-id>/round-<N>/review-<r>.md    one per routed reviewer
+<repo>/factory/jobs/<job-id>/round-<N>/build-blocked.md the blocked build.md that `job retry` set aside
 <repo>/factory/jobs/<job-id>/decision.md                APPROVE or ESCALATE
+<repo>/factory/jobs/<job-id>/failed.md                  why an autonomous job failed
 <repo>/factory/jobs/<job-id>/feedback-<k>.md            the user's feedback on an escalated job
 <repo>/.worktrees/<job-id>/                    the job's worktree, on factory/<job-id>, from `job create`
 <repo>/factory/jobs/<job-id>/task-<tab>.md     the task each agent was dispatched with
@@ -84,6 +97,7 @@ through the scripts, or in a quick change the user starts with `/factory hack`.
 Read `job.json` with `cat` when you need a field. Read agents' files only by
 their first line (`head -1`); the agents put the detail there for the next
 agent and for the human, not for you. Your context has to last the whole run.
+One exception is in **Silent workers**.
 
 ## Spawning agents
 
@@ -103,6 +117,9 @@ your file, then `worker_done`), dispatches it, and records the dispatch in `job.
 `--model` from `job.json` `agents` for the reviewers, and never for intake,
 spec-writer, builder or approver: their frontmatter sets it. A refusal means
 Orca or the agent file is missing: stop and tell the user.
+
+For an autonomous job the script appends a different footer by itself: the agent
+never asks, decides, and records its assumptions in its file.
 
 Give the builder its later rounds in the same session, so it keeps its context:
 
@@ -127,7 +144,8 @@ The one-hour `--timeout-ms` is there because without it `check --wait` gives up
 after about two minutes. Start it right after the spawn or send that puts the first agent out, and never
 start a second one while one is running. Then end your turn with a one-line
 status. Never poll, never run watch scripts, never read an agent's terminal, and
-don't read the waiter's output until it exits.
+don't read the waiter's output until it exits. The one exception to "never poll"
+is the poll timer of `/factory run --auto`, which runs alongside the waiter.
 
 `<run>` is the Run Orca binds to this session on the first `worker-start`. After
 the session's first `factory/bin/job spawn`, get it once with
@@ -163,6 +181,9 @@ Each message's task title is `<job-id> <tab>`.
 - `question` (an agent used `ask` despite its footer): answer only if it follows
   from the spec or the user's instructions; otherwise relay it to the user.
 
+For an autonomous job, handle an `escalation`, `exited`, `lost` or `question` as
+in **Silent workers** instead.
+
 Agents that open pages get ports. With `n` the job number (`004` → 4), the
 builder gets `5100 + 10n`, `reviewer-ux` `5101 + 10n` and `reviewer-ui`
 `5102 + 10n` (`ports` in `config.json`).
@@ -182,7 +203,9 @@ reports, read its decision:
 - `REJECT`: `factory/bin/job advance <id> rejected`.
 
 **spec.** `factory/bin/job spawn <id> spec-writer` with an empty task. When it reports,
-`factory/bin/job advance <id> build` and go to **build**.
+`factory/bin/job advance <id> build` and go to **build**. An autonomous job goes
+to `factory/bin/job advance <id> spec-review` instead: it waits there for
+`/factory approve <n>`, holds no slot, and you carry on with the other jobs.
 
 **build.** Round 1: `factory/bin/job spawn <id> builder` with the task
 `Build round 1. Port: <port>.` Later rounds: `factory/bin/job send <id> builder`
@@ -193,7 +216,15 @@ gate's `round-<N-1>/checks.md`, the reviews in `round-<N-1>/`, or
 - `STATUS: READY`: `factory/bin/job advance <id> gate`, then go to **gate**. If
   `advance` refuses (nothing pushed, no PR, a dirty tree), `job send` the
   refusal to the builder once. If it refuses again, stop this job and tell the user.
-- `STATUS: BLOCKED`: `factory/bin/job advance <id> needs-human`.
+  For an autonomous job, on that second refusal `job send` the builder the order to
+  write `STATUS: BLOCKED` with the refusal as the reason under `## Blocked`, which
+  leads to **Stalled jobs**. If it reports without doing so and `advance` refuses a
+  third time, leave the job as in **Silent workers**.
+- `STATUS: BLOCKED`: `factory/bin/job advance <id> needs-human`. For an autonomous
+  job, go to **Stalled jobs** instead.
+
+Before starting round 1 of an autonomous job, make sure its spec has no unfinished
+revision (see **/factory approve <n>**).
 
 **gate.** Run `factory/bin/gate <id>`. It prints `GATE: PASS`, `GATE: FAIL` or
 `GATE: BUSY`.
@@ -209,7 +240,8 @@ gate's `round-<N-1>/checks.md`, the reviews in `round-<N-1>/`, or
   last round, `factory/bin/job advance <id> needs-human` instead. Otherwise
   `job send` the builder the next round with
   `The gate failed: read round-<N-1>/checks.md and checks.log, fix it, push, and update build.md.`
-  No reviewer runs on a failing build.
+  No reviewer runs on a failing build. For an autonomous job whose last round this
+  was, go to **Stalled jobs** instead of `needs-human`.
 
 **review.** `factory/bin/job spawn <id> reviewer-<r> --model <model>` for every
 reviewer in `job.json` `agents.reviewers`, one after another; they run in
@@ -223,6 +255,8 @@ finished:
 - any CHANGES: `factory/bin/job advance <id> build` (or `needs-human` when it
   refuses because this was the last round), then `job send` the builder:
   `Round <N-1> reviews are in round-<N-1>/. Address every VERDICT: CHANGES, push, and update build.md for round <N>.`
+  For an autonomous job whose last round this was, go to **Stalled jobs** instead
+  of `needs-human`.
 
 **approve.** When the approver reports, read `decision.md`'s first line:
 
@@ -232,11 +266,64 @@ finished:
 - `ESCALATE`: `factory/bin/job advance <id> needs-human`. It marks the PR ready,
   posts the decision on it and labels the issue `factory:needs-human`.
 
+An autonomous job parks in `needs-human` the same way, on an ESCALATE or a failed
+`job merge`, and the run continues with the other jobs.
+
 A job is finished for this run when it reaches `merged`, `rejected`,
-`needs-info` or `needs-human`.
+`needs-info` or `needs-human`. An autonomous job is also finished for this run in
+`spec-review` or `failed`, and when you left it in its stage as in
+**Silent workers**.
 
 A person can merge a job's PR by hand at any stage. `factory/bin/job queue`
 then moves the job to `merged`, which closes its tabs and removes its worktree.
+
+## Silent workers and stalled jobs (autonomous jobs only)
+
+**Silent workers.** A worker stopped without `worker_done`, or sent a `question`.
+The job doesn't wait for the user. Never read the agent's terminal; go by the message.
+
+1. **Answer it.** If the message says what the worker needs, you may read the
+   job's `spec.md` and AGENTS.md in full. If the answer follows from them, `job send`
+   it to that agent, and tell it to record the answer as an assumption in its file.
+2. **Otherwise order it to finish.** If there is no answer, or the message doesn't
+   say what it needs, `job send` it the order to finish with what it has: the builder
+   writes `STATUS: BLOCKED` with the reason under `## Blocked`; any other agent
+   writes its file with its best verdict. Do this at most once per dispatched task
+   (one `spawn`, or one round sent to the builder; your answers and this order don't
+   start a new task).
+3. **Otherwise leave the job.** If the worker stops again after that order, or it
+   `exited` or was `lost`, or `job send` refuses, run
+   `factory/bin/job notify <id> "<tab> stopped without finishing; the job stays in <stage>"`
+   once, leave the job in its stage and move on. Don't respawn the agent, and don't
+   act on the job or notify about it again in later cycles.
+
+A late `worker_done` from a job you left is handled normally. Restarting the run,
+or the user asking for it, picks the job up again: a worker that is gone is
+replaced as in **Resuming**, and one that is still out but idle starts again at 1.
+
+**Stalled jobs.** The builder wrote `STATUS: BLOCKED`, or the gate failed or reviews
+want CHANGES in the last round. An autonomous job never goes to `needs-human` from
+`build`, `gate` or `review`. Instead:
+
+1. Run `factory/bin/job retry <id>`. If it succeeds, the job is in `build` with a
+   new round `<N>` and a fresh round budget. Start a **new** builder with
+   `factory/bin/job spawn <id> builder` (not `job send`) and the task
+   `Build round <N>. Port: <port>. The last builder stalled: read <what stalled it>, fix that, push, and update build.md for round <N>.`
+   What stalled it is one of:
+   - a blocked builder: `round-<N-1>/build-blocked.md`
+   - a failed gate: `round-<N-1>/checks.md` and `checks.log`
+   - CHANGES: the reviews in `round-<N-1>/`, every `VERDICT: CHANGES`
+2. If it refuses because the retries are used up, end the job with a short reason
+   on stdin, and move on:
+
+   ```bash
+   factory/bin/job advance <id> failed <<'EOF'
+   <what stalled it, in one or two sentences>
+   EOF
+   ```
+
+3. If either command refuses for another reason, leave the job as in step 3 of
+   **Silent workers**, with the refusal in the notification.
 
 ## /factory run
 
@@ -263,7 +350,8 @@ then moves the job to `merged`, which closes its tabs and removes its worktree.
    for the jobs this run touched, then list what waits on a human: PRs to
    review (merge one to approve it, or give feedback with `/factory`),
    questions waiting on authors, and each `blocked` issue with its blockers
-   (the line's note). Then run
+   (the line's note). Also list specs awaiting approval (`/factory approve <n>`),
+   autonomous jobs that failed, and autonomous jobs you left in their stage. Then run
    `factory/bin/job notify - "run settled: <n> jobs, <k> waiting on you"`.
 
 **Resuming.** State lives in files, so a new session picks up where a dead one
@@ -279,6 +367,118 @@ A resumed or new session gets the run id as in **Waiting** and starts one
 waiter once it has an agent out. If agents from a dead session may still be
 out, first run `orca orchestration check --run <run> --json` once to collect
 mail they already sent.
+
+For autonomous jobs, also:
+
+- `spec-review` waits for `/factory approve <n>`; don't resume it. The exception is
+  an unfinished revision whose spec-writer is gone (see **/factory approve <n>**).
+- `failed` is never resumed.
+- `build` in the first round after a `job retry` gets a newly spawned builder with the
+  task in **Stalled jobs**, unless one was already dispatched for this round
+  (`dispatches.builder.title` is `builder r<N>`). It is that round only when all of
+  these hold: `retries` is above 0, `round_limit` is `<N>` + `max_rounds` - 1, and round
+  `<N-1>` stalled (`round-<N-1>/` has `build-blocked.md`, a `checks.md` with
+  `GATE: FAIL`, or a review with `VERDICT: CHANGES`). Without a stalled round `<N-1>`,
+  the user's feedback started the round: resume it as any other `build`, with
+  `feedback-<k>.md`.
+
+After a restart, the user types `/factory run --auto` again and the run resumes
+from disk.
+
+## /factory run --auto
+
+The same queue and steps as **/factory run**, with these differences. `--auto` only
+affects the jobs this run creates: a `new` line starts with
+`factory/bin/job create <n> --auto`. Jobs that already exist keep their own mode.
+
+**It never waits on the user and never ends by itself.** It stops only when the user
+says so: then stop the poll timer and finish with step 4 of **/factory run**. Until
+then skip that step, its closing summary and its `run settled` notification. Where
+this skill says to stop, wait, or tell the user about one job, notify once with
+`factory/bin/job notify <id> "<what happened>"` (`-` instead of `<id>` when there is
+no job) and continue with the others.
+
+**The poll timer.** Keep exactly one running for the whole run, alongside the waiter,
+whether or not any agent is out. Start it with `run_in_background` from `<repo>`:
+
+```bash
+sleep "$(python3 -c 'import json; print(int(60 * (json.load(open("factory/config.json")).get("autonomy") or {}).get("poll_minutes", 10)))')" && echo "Poll timer of /factory run --auto ended: run a cycle, then start the next timer."
+```
+
+It sleeps `autonomy.poll_minutes` from `config.json`, or 10 minutes when the block or
+key is missing. When it ends, run a cycle and start the next timer. Nothing else
+starts one, apart from the start of the run. If it exits with an error, `config.json`
+is unreadable or wrong: notify once and start the timer again when it's fixed.
+
+**A cycle.** Run one at the start and each time the timer ends. Take all state from
+`job queue`, `job.json` and the job's files, never from memory: your context may have
+been compacted. Run `factory/bin/job queue` and start its `new` and `resume` lines.
+That picks up new issues, answered `needs-info` jobs, and specs approved by hand with
+`job approve-spec`.
+
+`job queue` prints `resume` for every job in a running stage, including those being
+worked on. So before acting on a `resume` line:
+
+- `needs-info`: the author replied; `advance <id> intake` as in **Resuming**.
+- `gate` and `merging` have no agent: run the step as in **Resuming**, unless you are
+  already running it or waiting out a BUSY gate, or you left the job.
+- Any other stage: take its agent's dispatch from `job.json` `dispatches` (`intake`,
+  `spec-writer`, `builder`, `approver`, or every `reviewer-<r>` in `review`) and run
+  `orca orchestration worker-show --dispatch <dispatch> --json`. Its `result` says:
+  - **still out** (`stage` isn't `settled`): leave the job alone.
+  - **finished** (`stage` is `settled`, `state` is `succeeded`) **with its file written
+    for this round**: advance the job from that file, as if the agent had just
+    reported. In `review`, wait until every reviewer has. `liveness` may still say
+    `live`, because the tab stays open.
+  - **no dispatch, or finished with no file for this round**: run the stage's step as
+    in **Resuming**.
+  - **stopped or lost** (`settled` with any other `state`): leave the job alone, as in
+    step 3 of **Silent workers**.
+
+  The first cycle after the user types the command picks these jobs up again: for a
+  stopped or lost agent run the stage's step as in **Resuming**, and treat an
+  autonomous job's agent that is still out with `activity` `idle` as in step 1 of
+  **Silent workers**.
+
+  If `worker-show` itself fails, leave the job alone in this cycle.
+
+A review is for this round when it is in `round-<N>/`. `build.md` and `decision.md`
+are for this round when they are newer than the round's folder
+(`[ factory/jobs/<id>/build.md -nt factory/jobs/<id>/round-<N> ]`); `intake.md` and
+`spec.md` have no round. If a `worker_done` arrives for a step a cycle already
+advanced, there is nothing left to do for it.
+
+An idle cycle prints nothing: start the next timer and end your turn.
+
+## /factory approve <n>
+
+Approves the spec of issue #n's autonomous job. It works with or without a run in
+progress.
+
+1. Check for an unfinished revision (below). If there is one, don't run the script:
+   say the revision is still being written.
+2. Run `factory/bin/job approve-spec <n>`. If it refuses (not in `spec-review`, no
+   free slot), report its message and do nothing else.
+3. The job is now in `build`, round 1. Go to **build** with a new builder and carry the
+   job on like any other. Without a run in progress, finish with its summary line.
+
+**Unfinished revisions.** Feedback on a spec is written by a new spec-writer (see
+**/factory <anything>**). The revision is unfinished while the task is newer than the spec:
+
+```bash
+[ factory/jobs/<id>/task-spec-writer.md -nt factory/jobs/<id>/spec.md ]
+```
+
+Until the revision reports:
+
+- `/factory approve` doesn't run the script.
+- A job approved by hand with `job approve-spec` doesn't get its builder. Start
+  **build** when the revision reports.
+- Hold more feedback and say so. When the revision reports, spawn the spec-writer
+  again with it, before any approval or build.
+- In a restarted session, or when the spawn of the revision failed, check the
+  `spec-writer` dispatch with `worker-show`. If it is still out, wait for it. If it is gone, spawn the spec-writer again with the same
+  feedback, copied from `task-spec-writer.md`.
 
 ## /factory run <n>
 
@@ -339,7 +539,8 @@ new feature, ask.
   you may read a file in full when the answer is in it.
 - **What needs them**: run `factory/bin/job queue`. For each `wait` line, say
   what the job is waiting for: the question in `decision.md` for `needs-human`,
-  the question in `intake.md` for `needs-info`.
+  the question in `intake.md` for `needs-info`, and for `spec-review` the bullets
+  under `## Summary` in `spec.md` with the command `/factory approve <n>`.
 - **Feedback on a `needs-human` job**: pass their words verbatim on stdin:
 
   ```bash
@@ -352,6 +553,21 @@ new feature, ask.
   budget. Go to **build** with
   `The user gave feedback: read feedback-<k>.md and address it, push, and update build.md for round <N>.`
   and continue like any job.
+- **Feedback on a `spec-review` job**: the job stays in `spec-review`; don't use
+  `job feedback`. Spawn the spec-writer again with their words verbatim, unless a
+  revision is already being written (see **/factory approve <n>**):
+
+  ```bash
+  factory/bin/job spawn <id> spec-writer <<'TASK'
+  Revise the existing spec.md to address the user's feedback below. Read spec.md first, and always write the whole file again, even if little changes.
+
+  The user's feedback:
+  <their feedback>
+  TASK
+  ```
+
+  When it reports, don't advance the job. Run
+  `factory/bin/job notify <id> "revised spec ready: /factory approve <n>, or more feedback"`.
 - **Rejecting or benching a `needs-info` or `needs-human` job**: pass their
   reason verbatim on stdin:
 

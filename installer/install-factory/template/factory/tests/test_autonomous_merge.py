@@ -1,5 +1,5 @@
 """Tests for autonomous jobs at merge: `job merge` skips config.json `auto_merge`,
-the task header says `Autonomous: yes`, and an ESCALATE still waits for a human.
+the task header says `Autonomous: yes`, the footer says decide instead of ask, and an ESCALATE still waits for a human.
 `gh`, `git`, Orca and the gate are faked, so nothing reaches the network.
 
 Run from the repo root: python3 -m unittest discover -s factory/tests
@@ -175,7 +175,7 @@ class AutonomousMergeTest(JobTestCase):
 
 
 class AutonomousHeaderTest(JobTestCase):
-    """bin/job tells an autonomous job's agents so in the task it writes."""
+    """bin/job tells an autonomous job's agents so in the header and footer of the task it writes."""
 
     def setUp(self):
         super().setUp()
@@ -228,6 +228,39 @@ class AutonomousHeaderTest(JobTestCase):
         self.assertIn("Issue: #14. Decide.", spec)
         self.assertIn("Issue: #14. Decide again.", body)
         self.assertNotIn("Autonomous", spec + body)
+
+    def test_autonomous_footer_says_decide_instead_of_ask(self):
+        for text in self.spawn_and_send(self.add_job(14, "approve")):
+            for point in (
+                    "never ask the user a question and never wait for them",
+                    "overrides the Orca brief above and any other instruction to ask",
+                    "Never use `orca orchestration ask`",
+                    "make the decision yourself and record each assumption in the file you write, under `## Assumptions`",
+                    "(`NEEDS-INFO`, `STATUS: BLOCKED`, `ESCALATE`) is not a question: still write it when it applies",
+                    "Do your job exactly as your agent instructions say.",
+                    "report worker_done with that file's first line as the summary."):
+                self.assertIn(point, text)
+            self.assertNotIn("job notify", text)
+            self.assertNotIn("ask in this chat", text)
+
+    def test_footer_of_other_jobs_is_unchanged(self):
+        self.mod.BIN = Path("/repo/factory/bin")
+        for n, flag in ((14, {"autonomous": False}), (15, None), (16, {"autonomous": "true"})):
+            with self.subTest(flag=flag):
+                job = self.add_job(n, "approve", **(flag or {}))
+                if flag is None:
+                    del job["autonomous"]
+                footer = (
+                    "You run in your own Orca tab, and the user can read and answer you there. "
+                    "This overrides the Orca brief above where they differ: if you need the user or "
+                    "have a question, ask in this chat and wait for their reply; never use "
+                    "`orca orchestration ask`, even though the brief says to. Right before you wait, "
+                    f"notify the user with exactly `/repo/factory/bin/job notify 0{n}-x \"approver: <your question, one line>\"`. "
+                    "Do your job exactly as your agent instructions say. "
+                    "When your file is written, report worker_done with that file's first line as the summary.")
+                spec, body = self.spawn_and_send(job)
+                self.assertEqual(spec.split("\n\n", 1)[1], footer + "\n")
+                self.assertEqual(body.split("\n\n", 1)[1], footer)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,14 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.8.0
+
+### The factory
+- `/factory run --auto` runs the queue unattended. It creates autonomous jobs, sends each spec to `spec-review`, and keeps running until you stop it. Every `autonomy.poll_minutes` (default 10) it looks for new issues, answered questions and specs approved by hand, taking all state from disk.
+- `/factory approve <n>` approves the spec of an autonomous job and starts its build. Feedback on a job in `spec-review` through `/factory <anything>` has the spec-writer revise the spec, and you are notified when it's ready.
+- `bin/job` gives the agents of an autonomous job their own footer: never ask, decide, and record each assumption under `## Assumptions`. Other jobs keep the same footer.
+- On autonomous jobs the orchestrator answers a worker that stops without finishing from the spec and AGENTS.md, or orders it to finish. A blocked build, or a failed gate or CHANGES in the last round, gets `job retry` with a new builder, then `failed`.
+
 ## 3.7.0
 
 ### The factory

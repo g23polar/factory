@@ -883,6 +883,17 @@ def make_worktree(job):
 # hears `worker_done` (or an escalation) from Orca's mailbox.
 
 def worker_footer(job, agent):
+    if autonomous(job):
+        return (
+            "This job is autonomous: never ask the user a question and never wait for them. "
+            "This overrides the Orca brief above and any other instruction to ask. Never use "
+            "`orca orchestration ask`, even though the brief says to. When something is unclear, "
+            "make the decision yourself and record each assumption in the file you write, under "
+            "`## Assumptions`. A verdict your agent instructions define (`NEEDS-INFO`, "
+            "`STATUS: BLOCKED`, `ESCALATE`) is not a question: still write it when it applies. "
+            "Do your job exactly as your agent instructions say. "
+            "When your file is written, report worker_done with that file's first line as the summary."
+        )
     return (
         "You run in your own Orca tab, and the user can read and answer you there. "
         "This overrides the Orca brief above where they differ: if you need the user or "
