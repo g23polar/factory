@@ -148,7 +148,7 @@ BACKUPS = ".claude/factory-backups"
 
 # Job stages of template/factory/bin/job.
 RUNNING_STAGES = {"intake", "spec", "build", "gate", "review", "approve", "merging"}
-WAITING_STAGES = {"needs-info", "needs-human", "spec-review"}
+WAITING_STAGES = {"needs-info", "needs-human", "spec-review", "paused"}
 TERMINAL_STAGES = {"merged", "rejected", "failed"}
 
 # Limits of `update` on what it compares; larger files count as edited.

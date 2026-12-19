@@ -570,7 +570,7 @@ class JobsTest(unittest.TestCase):
         for job in ('{"stage": "new"}', "{}", '{"stage": ["build"]}', '{"stage": null}', "{", "[]", "", b"\xff",
                     "[" * 100_000, '{"stage": "merged", "n": ' + "9" * 10_000 + "}x"):
             self.assertEqual(blocked(self.plan(job)), [("bad-job", path)], job[:40])
-        for stage in ("needs-info", "needs-human", "spec-review", "failed", "merged", "rejected"):
+        for stage in ("needs-info", "needs-human", "spec-review", "paused", "failed", "merged", "rejected"):
             self.assertEqual(blocked(self.plan(json.dumps({"stage": stage}))), [], stage)
 
     def test_unreadable_job(self):
@@ -815,6 +815,7 @@ class RecordsTest(unittest.TestCase):
     def test_versions_compare_numerically(self):
         repo = installed_repo()
         edit_json(repo, COMMITTED, version="3.9.0")
+        edit_json(repo, LOCAL, version="3.8.0")
         self.assertEqual(blocked(make_plan(repo, newer("3.10.0"))), [])
         self.assertEqual(blocked(make_plan(repo, newer("3.8.0"))), [("newer-version", COMMITTED)])
 
@@ -1537,7 +1538,7 @@ class ApplyJobsTest(unittest.TestCase):
         for job in ('{"stage": "new"}', "{"):
             write(self.repo, path, job)
             self.refused(f"bad-job {path}: ")
-        for stage in ("needs-info", "needs-human", "failed", "merged", "rejected"):
+        for stage in ("needs-info", "needs-human", "paused", "failed", "merged", "rejected"):
             repo = installed_repo()
             write(repo, path, json.dumps({"stage": stage}))
             self.assertEqual(apply(repo, answers_for(repo, self.mod), self.mod)[0], 0, stage)

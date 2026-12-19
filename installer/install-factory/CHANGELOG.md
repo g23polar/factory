@@ -2,6 +2,14 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.9.0
+
+### The factory
+- An autonomous job that can't go on, for example because its agent exited or was lost, moves to the new stage `paused` instead of staying in its stage. It holds no `concurrency` slot, so `/factory run --auto` starts the next issue. Other jobs behave as before.
+- `job pause <job>` writes the reason to `paused.md`, comments on the issue and notifies you once. `job queue` lists the job as `wait`.
+- `/factory run <n>` resumes a paused job. It runs `job unpause <job>`, which puts the job back in its stage and refuses when no slot is free. A new or restarted run never resumes one by itself.
+- The dashboard shows a paused job in the "Needs human" column with its reason and the resume command, and the drawer lists `paused.md`. `/catchup` lists paused jobs under "Needs you".
+
 ## 3.8.0
 
 ### The factory

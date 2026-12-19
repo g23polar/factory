@@ -16,6 +16,8 @@ Usage:
   job advance <job> <stage>      move a job to <stage>, or refuse
   job advance <job> failed       stalled autonomous job with no retry left → failed, with the reason (stdin) as failed.md
   job retry <job>                stalled autonomous job → build, a fresh round; uses one of autonomy.retries
+  job pause <job>                autonomous job that can't go on → paused, with the reason (stdin) as paused.md; frees its slot
+  job unpause <job>              paused → the stage it was paused in, when a slot is free
   job approve-spec <job>         spec-review → build, starting round 1
   job merge <job>                APPROVE → sync with the base branch, gate, merge the PR
   job feedback <job>             needs-human → build, with your feedback (stdin) as feedback-<k>.md
@@ -63,7 +65,7 @@ TRANSITIONS = {
 TERMINAL = {"merged", "rejected"}
 # Any unfinished job can move to merged once its PR is merged on GitHub,
 # whether the factory merged it or a person did mid-round.
-WAITING = {"needs-info", "needs-human", "spec-review"}
+WAITING = {"needs-info", "needs-human", "spec-review", "paused"}
 REJECTABLE = {"needs-info", "needs-human"}
 CONCURRENCY = CONFIG["concurrency"]
 AUTONOMY = {"poll_minutes": 10, "retries": 1, **(CONFIG.get("autonomy") or {})}
@@ -188,6 +190,7 @@ ORCA_STATUS = {
     "spec": "in-progress", "build": "in-progress", "gate": "in-progress",
     "review": "in-review", "approve": "in-review", "merging": "in-review",
     "needs-human": "in-review", "spec-review": "in-review", "failed": "in-review",
+    "paused": "in-review",
 }
 
 
@@ -769,6 +772,7 @@ def advance(job, stage, approved=False, reason=None):
 
     job["stage"] = stage
     job["ended"] = now() if stage in TERMINAL | WAITING | {"failed"} else None
+    job.pop("unpaused", None)
     if stage in WAITING:
         notify_waiting(job)
     return job
@@ -974,6 +978,7 @@ def cmd_spawn(job, agent, model, task):
         orca("terminal", "close", "--terminal", handle)  # don't leave an idle agent with no task
         raise
     job.setdefault("dispatches", {})[agent] = {"dispatch": dispatch, "terminal": handle, "title": title}
+    job.pop("unpaused", None)
     save(job)
     print(f"{job['id']}: {title} → dispatch:{dispatch}")
 
@@ -986,6 +991,7 @@ def cmd_send(job, agent, task):
                        "--subject", f"{job['id']} round {job['round']}", "--body", body)
     # A finished worker takes it as a follow-up task with a new dispatch id; later sends go there.
     d["dispatch"] = sent.get("dispatchId") or d["dispatch"]
+    job.pop("unpaused", None)
     save(job)
     print(f"{job['id']}: sent round {job['round']} to {d['title']} (dispatch:{d['dispatch']})")
 
@@ -1049,6 +1055,9 @@ def cmd_queue():
                 other_rows.append(("wait", n, j["id"], j["stage"], "waiting for the author"))
         elif j["stage"] == "spec-review":
             other_rows.append(("wait", n, j["id"], j["stage"], "spec awaiting approval"))
+        elif j["stage"] == "paused":
+            other_rows.append(("wait", n, j["id"], j["stage"],
+                               f"paused in {j['paused_from']}; /factory run {n} to resume"))
         elif j["stage"] == "needs-human":
             other_rows.append(("wait", n, j["id"], j["stage"], f"merge PR #{j['pr']}, or give feedback"
                                if j["pr"] else "give feedback"))
@@ -1202,8 +1211,47 @@ def cmd_retry(job):
     job["round_limit"] = job["round"] + CONFIG["max_rounds"]
     next_round(job)
     job["stage"] = "build"
+    job.pop("unpaused", None)
     save(job)
     print(f"{job['id']}: build (round {job['round']}), retry {retries_used(job)}")
+
+
+def cmd_pause(job, reason):
+    """An autonomous job the orchestrator can't move on stops holding its slot
+    until the user resumes it. Saved before anything that needs GitHub, so a
+    GitHub error can't keep the slot held."""
+    old, reason = job["stage"], reason.strip()
+    require(autonomous(job), f"{job['id']} isn't autonomous: only autonomous jobs can be paused")
+    require(running([job]), f"{job['id']} is in {old}, which holds no slot")
+    require(reason, "no reason on stdin")
+    (job_dir(job["id"]) / "paused.md").write_text(f"PAUSED\n\nFrom {old} in round {job['round']}.\n\n{reason}\n")
+    job["paused_from"] = old
+    job["stage"] = "paused"
+    job["ended"] = now()
+    job.pop("unpaused", None)
+    save(job)
+    if not job["pr"] and find_draft_pr(job):
+        save(job)
+    resume = f"/factory run {job['issue']}"
+    try:
+        comment("issue", job["issue"], f"### Factory: paused\n\n{reason}\n\nPaused in {old}. Resume with `{resume}`.")
+    except Refused as e:
+        print(f"job: couldn't comment on issue #{job['issue']}: {e}", file=sys.stderr)
+    # The reason goes last: `notify` cuts a long message.
+    notify("Factory: paused", f"#{job['issue']} {job['id']}: paused in {old}; {resume} to resume: {reason}")
+    print(f"{job['id']}: {job['stage']} (round {job['round']})")
+
+
+def cmd_unpause(job):
+    """Only changes the stage. `unpaused` tells the orchestrator to restart the
+    step instead of pausing again for the same dead agent."""
+    require(job["stage"] == "paused", f"{job['id']} is in {job['stage']}, not paused")
+    require_slot(job["id"])
+    job["stage"] = job.pop("paused_from")
+    job["ended"] = None
+    job["unpaused"] = True
+    save(job)
+    print(f"{job['id']}: {job['stage']} (round {job['round']})")
 
 
 def cmd_approve_spec(job):
@@ -1293,6 +1341,10 @@ def main(argv):
             print(f"{job['id']}: {job['stage']} (round {job['round']})")
         elif cmd == "retry" and len(args) == 1:
             cmd_retry(sync(resolve(args[0])))
+        elif cmd == "pause" and len(args) == 1:
+            cmd_pause(resolve(args[0]), sys.stdin.read())
+        elif cmd == "unpause" and len(args) == 1:
+            cmd_unpause(resolve(args[0]))
         elif cmd == "approve-spec" and len(args) == 1:
             cmd_approve_spec(sync(resolve(args[0])))
         elif cmd == "merge" and len(args) == 1:
