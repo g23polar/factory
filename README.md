@@ -76,6 +76,8 @@ Then open Claude Code at the root of the repository you want to add the factory 
 /install-factory
 ```
 
+If someone gave you the installer as a zip, use [Install from a zip](#install-from-a-zip) instead.
+
 The installer first runs a read-only preflight. It checks for a git repo, an `origin`
 remote, `gh` authentication, Orca, and an existing factory, and it proposes checks based on
 your stack. It then asks a few questions, one at a time, and writes the factory into the
@@ -113,6 +115,23 @@ Restart Claude Code in an Orca terminal on the repo's main checkout, label an is
 /factory <anything>   # ask about jobs, give feedback, or file a feature
 ```
 
+### Install from a zip
+
+`factory-X.Y.Z.zip` holds the two installer skills, laid out for one project. You get it from whoever
+built it: it isn't a download on the releases page. At the root of your project, run:
+
+```shell
+unzip <path>/factory-X.Y.Z.zip
+```
+
+Use the command line, because a file manager may extract into a new folder instead. It adds only
+`.claude/skills/install-factory/` and `.claude/skills/update-factory/`. Then open Claude Code at that
+root and run `/install-factory`. No path needs adjusting.
+
+- If the same skill is also in `~/.claude/skills/`, Claude Code runs that copy instead.
+- The installer adds `.claude` to the project's ignore lines. Don't commit the unzipped files before
+  that.
+
 ### Version and install records
 
 The installer has a version (`installer/install-factory/VERSION`) and, when it can tell, the
@@ -133,7 +152,8 @@ The records describe an install. They authorise nothing: an agent or a commit ca
 
 The `/update-factory` skill does the whole update: it fetches and verifies the newest release, runs
 its plan, says the repo is already on that version when nothing would change, and otherwise asks
-about each edited file and applies the answers. The steps below are what it runs.
+about each edited file and applies the answers. The steps below are what it runs. For a copy of the
+skills in a project, replace `~/.claude/skills` with the project's `.claude/skills` in the commands.
 
 To see what updating an installed factory to this version would change, run:
 
@@ -195,7 +215,8 @@ but it rewrites `config.json` and `checks.sh` from your answers.
 `update-skills` refreshes your copies of the two installer skills, `<skills-dir>/install-factory/`
 and `<skills-dir>/update-factory/`, to a release. It touches nothing else in the skills directory
 and never reads or writes a repository, so it works the same whether your factories are committed or
-local-only. Run it from a downloaded release (see [Releasing](#releasing)):
+local-only. Run it from a downloaded release (see [Releasing](#releasing)). For a copy of the skills
+in a project, replace `~/.claude/skills` with the project's `.claude/skills` in the commands:
 
 ```shell
 python3 -I <dir>/installer/install-factory/scripts/install_factory.py update-skills ~/.claude/skills
@@ -385,6 +406,18 @@ A release has two assets and an attestation:
   replace the archive can replace this file too.
 - The build attestation, which GitHub stores outside the release's assets. It proves that this
   workflow built the archive from a commit on `main`. It says nothing about whether the code is safe.
+
+To build the current version as a zip that people can unzip into a project, run from a checkout:
+
+```shell
+git fetch --tags origin
+version="$(python3 installer/release/release.py version)"
+python3 installer/release/release.py zip "$(git rev-parse "v$version^{commit}")" dist
+```
+
+It writes `dist/factory-X.Y.Z.zip` and its `.sha256`. The zip is local only: `dist/` is gitignored, and
+the zip is not committed and not attached to a release. Hand it over yourself, with the steps in
+[Install from a zip](#install-from-a-zip).
 
 To download and verify the newest release, run from a checkout:
 

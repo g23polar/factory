@@ -5,17 +5,20 @@
   release.py notes <file>             Write the version's CHANGELOG.md section to a file.
   release.py check-bump               Fail when shipped files differ from the released version.
   release.py build <commit> <outdir>  Write factory-X.Y.Z.tar.gz and its .sha256.
+  release.py zip <commit> <outdir>    Write factory-X.Y.Z.zip, to unzip at a project's root, and its .sha256.
 
 Exits 0 on success, else non-zero with a message on stderr. A failing git command is a failure.
 """
 
 import argparse
 import gzip
+import hashlib
 import io
 import re
 import subprocess
 import sys
 import tarfile
+import zipfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -25,6 +28,7 @@ from shipped_hashes import LIST, PATHS, ROOT, SKILLS, git, nul_list
 CHANGELOG = ROOT / "installer/install-factory/CHANGELOG.md"
 LICENSES = ["LICENSE", "NOTICE"]
 FILE_MODES = {"100644", "100755"}
+ZIP_TOP = ".claude/skills"
 
 
 class ReleaseError(Exception):
@@ -94,19 +98,21 @@ def check_bump(installer, version):
 
 
 def check_tree(commit, paths):
-    """Fails unless the commit has only regular files in paths, and the files a release needs."""
-    names = set()
+    """Fails unless the commit has only regular files in paths, and the files a release needs.
+    Returns {path: (mode, blob)}."""
+    entries = {}
     for entry in nul_list(git("ls-tree", "-r", "-z", "--full-tree", commit, "--", *paths)):
         meta, name = entry.split("\t", 1)
-        mode = meta.split()[0]
+        mode, _, blob = meta.split()
         if mode not in FILE_MODES:
             raise ReleaseError(f"{name} is not a regular file in {commit} (mode {mode})")
-        names.add(name)
+        entries[name] = mode, blob
     for name in LICENSES:
-        if name not in names:
+        if name not in entries:
             raise ReleaseError(f"{name} is not in {commit}")
-    if not any(name.startswith(f"{PATHS[0]}/") for name in names):
+    if not any(name.startswith(f"{PATHS[0]}/") for name in entries):
         raise ReleaseError(f"{PATHS[0]} is not in {commit}")
+    return entries
 
 
 def check_archive(installer, data, top, commit, version):
@@ -135,28 +141,76 @@ def check_archive(installer, data, top, commit, version):
                 raise ReleaseError(f"the archive's {name} is not {want}")
 
 
-def build(installer, version, commit, outdir):
+def make_archive(installer, version, commit):
+    """The checked tar.gz of the commit, and check_tree's entries for the files in it."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ReleaseError(f"not a full commit SHA: {commit}")
+    if git("cat-file", "-t", commit).strip() != b"commit":
+        raise ReleaseError(f"not a commit: {commit}")
+    optional = [path for path in PATHS[1:] if git("ls-tree", "--full-tree", commit, "--", path)]
+    paths = [PATHS[0], *optional, *LICENSES]
+    entries = check_tree(commit, paths)
     top = f"factory-{version}"
-    archive = outdir / f"{top}.tar.gz"
-    checksum = outdir / f"{archive.name}.sha256"
+    # git's own tar.gz format may run whatever gzip the machine's git config names.
+    data = gzip.compress(git("archive", "--format=tar", f"--prefix={top}/", commit, "--", *paths), mtime=0)
+    check_archive(installer, data, top, commit, version)
+    return data, entries
+
+
+def make_zip(data, entries):
+    """The zip of the skills in make_archive's result, laid out to be unzipped at a project's root."""
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        contents = {m.name.split("/", 1)[1]: tar.extractfile(m).read() for m in tar.getmembers() if m.isreg()}
+    members = {}
+    for path, (mode, blob) in entries.items():
+        # git archive can leave files out or convert them (attributes, autocrlf).
+        content = contents.get(path)
+        if content is None:
+            raise ReleaseError(f"the archive has no file {path}")
+        if path != f"{PATHS[0]}/COMMIT" and hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest() != blob:
+            raise ReleaseError(f"the archive's {path} differs from the commit's")
+        if path in LICENSES:
+            continue
+        parts = path.split("/", 3)
+        if len(parts) < 3:
+            raise ReleaseError(f"{path} is not a directory")
+        if parts[2] in LICENSES:
+            raise ReleaseError(f"{path} collides with the {parts[2]} the zip adds")
+        members["/".join([ZIP_TOP, *parts[1:]])] = content, mode
+        for name in LICENSES:
+            members[f"{ZIP_TOP}/{parts[1]}/{name}"] = contents[name], entries[name][0]
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, (content, mode) in sorted(members.items()):
+            info = zipfile.ZipInfo(name)  # dated 1980-01-01
+            info.create_system = 3  # Unix, so that unzip restores the mode
+            info.external_attr = int(mode, 8) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, content)
+    return out.getvalue()
+
+
+def write_asset(installer, asset, make):
+    """Writes make()'s bytes to asset, and its .sha256. On any failure neither file is left, old or new."""
+    checksum = asset.with_name(f"{asset.name}.sha256")
     try:
-        if not re.fullmatch(r"[0-9a-f]{40}", commit):
-            raise ReleaseError(f"not a full commit SHA: {commit}")
-        if git("cat-file", "-t", commit).strip() != b"commit":
-            raise ReleaseError(f"not a commit: {commit}")
-        optional = [path for path in PATHS[1:] if git("ls-tree", "--full-tree", commit, "--", path)]
-        paths = [PATHS[0], *optional, *LICENSES]
-        check_tree(commit, paths)
-        # git's own tar.gz format may run whatever gzip the machine's git config names.
-        data = gzip.compress(git("archive", "--format=tar", f"--prefix={top}/", commit, "--", *paths), mtime=0)
-        check_archive(installer, data, top, commit, version)
-        outdir.mkdir(parents=True, exist_ok=True)
-        archive.write_bytes(data)
-        checksum.write_bytes(f"{installer.sha256(data)}  {archive.name}\n".encode())
+        data = make()
+        asset.parent.mkdir(parents=True, exist_ok=True)
+        asset.write_bytes(data)
+        checksum.write_bytes(f"{installer.sha256(data)}  {asset.name}\n".encode())
     except BaseException:
-        archive.unlink(missing_ok=True)
+        asset.unlink(missing_ok=True)
         checksum.unlink(missing_ok=True)
         raise
+
+
+def build(installer, version, commit, outdir):
+    write_asset(installer, outdir / f"factory-{version}.tar.gz", lambda: make_archive(installer, version, commit)[0])
+
+
+def build_zip(installer, version, commit, outdir):
+    write_asset(installer, outdir / f"factory-{version}.zip",
+                lambda: make_zip(*make_archive(installer, version, commit)))
 
 
 def main(argv):
@@ -165,9 +219,10 @@ def main(argv):
     commands.add_parser("version")
     commands.add_parser("notes").add_argument("file", type=Path)
     commands.add_parser("check-bump")
-    build_parser = commands.add_parser("build")
-    build_parser.add_argument("commit")
-    build_parser.add_argument("outdir", type=Path)
+    for name in ("build", "zip"):
+        build_parser = commands.add_parser(name)
+        build_parser.add_argument("commit")
+        build_parser.add_argument("outdir", type=Path)
     args = parser.parse_args(argv)
     installer = shipped_hashes.load_installer()
     version = installer.installer_version()
@@ -178,8 +233,10 @@ def main(argv):
             args.file.write_bytes(changelog_section(CHANGELOG.read_bytes(), version))
         elif args.command == "check-bump":
             check_bump(installer, version)
-        else:
+        elif args.command == "build":
             build(installer, version, args.commit, args.outdir)
+        else:
+            build_zip(installer, version, args.commit, args.outdir)
     except (OSError, ValueError, ReleaseError, tarfile.TarError, subprocess.CalledProcessError) as e:
         detail = e.stderr.decode(errors="replace").strip() if isinstance(e, subprocess.CalledProcessError) else ""
         print(f"release: {e} {detail}".rstrip(), file=sys.stderr)

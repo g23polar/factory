@@ -2,6 +2,12 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.9.2
+
+### The installer
+- `/install-factory` and `/update-factory` find their own scripts wherever the skill is: in `~/.claude/skills/` or in a project's `.claude/skills/`. Their commands no longer name a fixed path.
+- `/update-factory` offers to refresh the skills directory it was loaded from, instead of always `~/.claude/skills`.
+
 ## 3.9.1
 
 ### The factory
