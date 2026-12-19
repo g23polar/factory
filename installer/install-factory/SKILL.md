@@ -19,12 +19,13 @@ to it, and the orchestrator only hears `worker_done` through Orca's mailbox.
 Orca is therefore required. The installer is `scripts/install_factory.py`. It
 is deterministic. You gather the answers and show the user what will change.
 
-Paths below are relative to this skill directory, `~/.claude/skills/install-factory/`.
+Paths below are relative to this skill directory, `${CLAUDE_SKILL_DIR}`. If that path still shows as a
+variable, use the directory that holds this `SKILL.md`.
 
 ## 1. Preflight (read-only)
 
 ```bash
-python3 ~/.claude/skills/install-factory/scripts/install_factory.py detect <repo>
+python3 "${CLAUDE_SKILL_DIR}/scripts/install_factory.py" detect <repo>
 ```
 
 It prints JSON: `is_git`, `origin`, `gh_authenticated`, `base_branch`,
@@ -93,7 +94,7 @@ Write the answers to the scratchpad, then install:
 ```
 
 ```bash
-python3 ~/.claude/skills/install-factory/scripts/install_factory.py install <repo> \
+python3 "${CLAUDE_SKILL_DIR}/scripts/install_factory.py" install <repo> \
   --answers <scratchpad>/answers.json [--force] [--no-labels]
 ```
 
@@ -138,7 +139,7 @@ the factory section shows in `git status`. The installer untracks and stages not
 The installer's version is in `VERSION` (strict `X.Y.Z`; anything else stops the install
 before it writes). Its source commit is the one `git archive` stamped into `COMMIT`, else git
 HEAD when the skill runs from a clean checkout of its own repository, else `null` (for
-example a plain copy under `~/.claude/skills/`).
+example a plain copy of this directory).
 
 Every install writes two records. Both hold `format`, `version`, `commit`, `installed_at`,
 `files` (path → SHA-256 of the bytes as installed) and `edited`:
@@ -165,7 +166,7 @@ an older install can be recognised.
 ### Update: plan, apply and rollback
 
 ```bash
-python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo>
+python3 "${CLAUDE_SKILL_DIR}/scripts/install_factory.py" update <repo>
 ```
 
 It prints, as JSON, what updating the installed factory to this release would change, and writes
@@ -224,7 +225,7 @@ and apply them:
 ```
 
 ```bash
-python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo> --apply <scratchpad>/answers.json
+python3 "${CLAUDE_SKILL_DIR}/scripts/install_factory.py" update <repo> --apply <scratchpad>/answers.json
 ```
 
 - `files` needs exactly one answer, `keep` or `replace`, for every `edited` path. A `kept` path may
@@ -259,7 +260,7 @@ to commit.
 If an apply was killed (the plan shows `interrupted-apply`), restore it with:
 
 ```bash
-python3 ~/.claude/skills/install-factory/scripts/install_factory.py update <repo> --rollback
+python3 "${CLAUDE_SKILL_DIR}/scripts/install_factory.py" update <repo> --rollback
 ```
 
 It checks the backup against its hashes and against the paths an update may touch, takes the job
@@ -318,5 +319,5 @@ locks, refuses while a job runs, and restores. It has the same exit codes, and p
 ## Tests
 
 ```bash
-python3 -m unittest discover -q -s ~/.claude/skills/install-factory/tests
+python3 -m unittest discover -q -s "${CLAUDE_SKILL_DIR}/tests"
 ```

@@ -10,7 +10,8 @@ then runs the release's own installer, `install_factory.py update`, against the 
 installer decides what changes; you show the plan, ask about the repo's edited files one at a
 time, and apply the answers.
 
-Paths below are relative to this skill directory, `~/.claude/skills/update-factory/`.
+Paths below are relative to this skill directory, `${CLAUDE_SKILL_DIR}`. If that path still shows as a
+variable, use the directory that holds this `SKILL.md`.
 
 ## 1. The repo
 
@@ -21,7 +22,7 @@ refuses one). Running jobs block an update: the plan says so in `blocked_by`.
 ## 2. Fetch the release
 
 ```bash
-python3 -I ~/.claude/skills/update-factory/scripts/fetch_release.py
+python3 -I "${CLAUDE_SKILL_DIR}/scripts/fetch_release.py"
 ```
 
 It prints `{"version", "commit", "dir"}`: the newest release, downloaded into a temp directory and
@@ -97,6 +98,7 @@ at it by hand). Every changed file is backed up to `.claude/factory-backups/<sta
   pushed before the next job. Don't commit or push unless the user asks.
 - **Local-only mode**: `git_add` and `push_note` are `null`. There is nothing to commit; never
   commit or push factory files in this mode, and check `git status` shows none of them.
-- If the user's own `~/.claude/skills/install-factory` or `update-factory` is older than the
-  release, offer `python3 -I <installer> update-skills ~/.claude/skills` (a plan first, then
-  `--apply`, the same way).
+- If `install-factory` or `update-factory` in the skills directory this skill was loaded from,
+  `"${CLAUDE_SKILL_DIR}/.."`, is older than the release, offer
+  `python3 -I <installer> update-skills "${CLAUDE_SKILL_DIR}/.."` (a plan first, then `--apply`, the
+  same way).
