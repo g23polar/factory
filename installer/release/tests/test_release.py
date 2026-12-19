@@ -7,11 +7,16 @@ import hashlib
 import io
 import json
 import os
+import re
+import shlex
+import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from test_shipped_hashes import JOB, LIST, ROOT, SKILL, commit_all, edit, generate, git, make_repo
@@ -69,7 +74,8 @@ class VersionTest(ReleaseTestCase):
         out = scratch()
         for text in HOSTILE_VERSIONS:
             (repo / VERSION).write_bytes(text.encode())
-            for args in (["version"], ["notes", out / "notes.md"], ["check-bump"], ["build", "0" * 40, out]):
+            for args in (["version"], ["notes", out / "notes.md"], ["check-bump"], ["build", "0" * 40, out],
+                         ["zip", "0" * 40, out]):
                 with self.subTest(text=text, command=args[0]):
                     self.assert_fails(release(repo, *args))
         (repo / VERSION).unlink()
@@ -435,6 +441,143 @@ class BuildTest(ReleaseTestCase):
         commit = self.head()
         (self.repo / ".git").rename(self.repo / "not-git")
         self.assert_refused("", commit)
+
+
+
+class ZipTest(BuildTest):
+    """build's tests against the zip command: it must refuse whatever build refuses."""
+    NAMES = ["factory-1.2.3.zip", "factory-1.2.3.zip.sha256"]
+    TOP = ".claude/skills"
+
+    def build(self, commit=None):
+        return release(self.repo, "zip", self.head() if commit is None else commit, self.out)
+
+    def assert_refused(self, message, commit=None):
+        super().assert_refused(message, commit)
+        self.assertFalse(list(self.out.parent.rglob("*.zip*")))
+
+    def members(self, data):
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = archive.namelist()
+            self.assertEqual(len(names), len(set(names)))
+            return {i.filename: (i, archive.read(i)) for i in archive.infolist()}
+
+    def test_contents(self):
+        (self.repo / f"{SKILL}/untracked.md").write_text("untracked\n")
+        (self.repo / f"{SKILL}/SKILL.md").write_text("not committed\n")
+        tracked = {}
+        for entry in git(self.repo, "ls-tree", "-rz", "HEAD", "installer/install-factory",
+                         "installer/update-factory").decode().split("\0")[:-1]:
+            meta, path = entry.split("\t")
+            tracked[path.replace("installer", self.TOP, 1)] = (
+                int(meta.split()[0], 8), git(self.repo, "cat-file", "blob", meta.split()[2]))
+        for skill in ("install-factory", "update-factory"):
+            for name in ("LICENSE", "NOTICE"):
+                tracked[f"{self.TOP}/{skill}/{name}"] = 0o100644, f"{name}\n".encode()
+        tracked[f"{self.TOP}/install-factory/COMMIT"] = 0o100644, f"{self.head()}\n".encode()
+        members = self.members(self.assert_built())
+        self.assertEqual({name: (info.external_attr >> 16, data) for name, (info, data) in members.items()}, tracked)
+        self.assertEqual(members[f"{self.TOP}/install-factory/VERSION"][1], b"1.2.3\n")
+
+    def test_unzip_restores_modes(self):
+        self.assert_built()
+        subprocess.run(["unzip", "-q", self.NAMES[0]], cwd=self.out, check=True)
+        skill = self.out / self.TOP / "install-factory"
+        for path, mode in (("template/factory/bin/job", 0o755), ("SKILL.md", 0o644)):
+            self.assertEqual(stat.S_IMODE((skill / path).stat().st_mode), mode)
+
+    def test_update_factory_is_included_when_tracked(self):
+        git(self.repo, "rm", "-rq", "installer/update-factory")
+        git(self.repo, "commit", "-qm", "no update-factory")
+        without = self.members(self.assert_built())
+        self.assertEqual({name.split("/")[2] for name in without}, {"install-factory"})
+        (self.repo / "installer/update-factory").mkdir(exist_ok=True)
+        (self.repo / "installer/update-factory/NEW.md").write_text("update\n")
+        commit_all(self.repo)
+        added = {name for name in self.members(self.assert_built()) if name not in without}
+        self.assertEqual(added, {f"{self.TOP}/update-factory/{name}" for name in ("NEW.md", "LICENSE", "NOTICE")})
+
+    def test_checksum(self):
+        data = self.assert_built()
+        want = f"{hashlib.sha256(data).hexdigest()}  factory-1.2.3.zip\n"
+        self.assertEqual((self.out / self.NAMES[1]).read_bytes(), want.encode())
+        subprocess.run(["shasum", "-a", "256", "-c", self.NAMES[1]], cwd=self.out, check=True, capture_output=True)
+
+    def test_not_a_full_commit_sha_fails(self):
+        head = self.head()
+        git(self.repo, "tag", "-a", "-m", "tag", "annotated")
+        for commit in ("HEAD", "main", head[:12], head.upper(), head + "\n", "$(id)", "0" * 40, "",
+                       git(self.repo, "rev-parse", "HEAD^{tree}").decode().strip(),
+                       git(self.repo, "rev-parse", "annotated").decode().strip()):
+            with self.subTest(commit=commit):
+                self.assert_refused("", commit)
+
+    def test_name_collision_fails(self):
+        for path in (f"{SKILL}/LICENSE", "installer/update-factory/NOTICE", f"{SKILL}/LICENSE/text"):
+            with self.subTest(path=path):
+                (self.repo / path).parent.mkdir(exist_ok=True)
+                (self.repo / path).write_text("other\n")
+                commit_all(self.repo)
+                self.assert_refused("collides")
+                git(self.repo, "rm", "-q", path)
+                commit_all(self.repo)
+
+    def test_update_factory_that_is_a_file_fails(self):
+        git(self.repo, "rm", "-rq", "installer/update-factory")
+        shutil.rmtree(self.repo / "installer/update-factory", ignore_errors=True)
+        (self.repo / "installer/update-factory").write_text("file\n")
+        commit_all(self.repo)
+        self.assert_refused("installer/update-factory is not a directory")
+
+    def test_file_changed_or_left_out_by_git_archive_fails(self):
+        for attribute, message in (("export-ignore", "no file"), ("eol=crlf", "differs")):
+            with self.subTest(attribute=attribute):
+                (self.repo / ".gitattributes").write_text(
+                    f"{SKILL}/COMMIT export-subst\n{SKILL}/SKILL.md text {attribute}\n")
+                commit_all(self.repo)
+                self.assert_refused(message)
+
+
+class SkillPathsTest(ReleaseTestCase):
+    """The commands in the two SKILL.md files work from any skills directory."""
+    SKILLS = ("install-factory", "update-factory")
+    VARIABLE = "${CLAUDE_SKILL_DIR}"
+
+    def text(self, skill):
+        return (ROOT / "installer" / skill / "SKILL.md").read_text()
+
+    def test_no_fixed_path(self):
+        for skill in self.SKILLS:
+            self.assertNotIn("~/.claude/skills", self.text(skill))
+
+    def test_named_paths_exist(self):
+        for skill in self.SKILLS:
+            paths = re.findall(re.escape(self.VARIABLE) + r"/([^\"`\s]*)", self.text(skill))
+            self.assertTrue(paths)
+            for path in paths:
+                with self.subTest(skill=skill, path=path):
+                    self.assertTrue((ROOT / "installer" / skill / path).exists())
+
+    def test_commands_quote_the_path(self):
+        for skill in self.SKILLS:
+            for line in self.text(skill).split("\n"):
+                if "python3" in line and self.VARIABLE in line:
+                    self.assertRegex(line, r'"\$\{CLAUDE_SKILL_DIR\}/[^"]+"')
+
+    def test_detect_runs_from_a_path_with_a_space(self):
+        skills = scratch() / "my skills"
+        for skill in self.SKILLS:
+            shutil.copytree(ROOT / "installer" / skill, skills / skill)
+        repo = scratch() / "my project"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        command, = [line for line in self.text("install-factory").split("\n")
+                    if line.startswith("python3 ") and " detect " in line]
+        command = command.replace(self.VARIABLE, str(skills / "install-factory"))
+        command = command.replace("<repo>", shlex.quote(str(repo)))
+        res = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+        self.assert_ok(res)
+        self.assertTrue(json.loads(res.stdout)["is_git"])
 
 
 if __name__ == "__main__":
