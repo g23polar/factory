@@ -47,12 +47,7 @@ docs AGENTS.md names for the area touched.
 - The flow does what the spec promises, with no dead ends.
 - Loading, empty and error states exist and say something useful.
 - Each kind of user the change affects gets a sensible path, following the
-  patterns the app already uses. Here that is one person time-blocking their own
-  week: signed out (Google sign-in), mid-onboarding with the agent, calendar
-  connected or disconnected, and a week with or without an infeasible plan.
-- Agent proposals stay proposals: nothing a user sees implies a schedule
-  changed before they confirmed it, and infeasibility shows as an explicit
-  trade-off, never a silent gap.
+  patterns the app already uses.
 - The copy is short, plain and consistent with the rest of the app.
 - Accessibility: real buttons and links, labels, focus order, keyboard use, and
   alt text.
