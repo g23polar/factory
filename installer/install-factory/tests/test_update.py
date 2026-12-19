@@ -814,9 +814,11 @@ class RecordsTest(unittest.TestCase):
 
     def test_versions_compare_numerically(self):
         repo = installed_repo()
-        edit_json(repo, COMMITTED, version="3.9.0")
+        for record in (COMMITTED, LOCAL):
+            edit_json(repo, record, version="3.9.0")
         self.assertEqual(blocked(make_plan(repo, newer("3.10.0"))), [])
-        self.assertEqual(blocked(make_plan(repo, newer("3.8.0"))), [("newer-version", COMMITTED)])
+        self.assertEqual(blocked(make_plan(repo, newer("3.8.0"))),
+                         [("newer-version", COMMITTED), ("newer-version", LOCAL)])
 
     def test_bad_json(self):
         bad = ["{", "[]", "null", "[" * 200_000, '{"a":' * 200_000, b"\xff", "", '{"n": ' + "9" * 5000 + "}x"]
