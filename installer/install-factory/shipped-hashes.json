@@ -27,6 +27,7 @@
     ],
     ".claude/agents/reviewer-ux.md": [
       "10449060ca9c3630ed59686ad9256c04fcdaea08f9592ab3672de7ea170f4917",
+      "b413dfe58123f3cd487486a8982ff45c4ff97bfa0c678673dfeebd0664a67aa7",
       "bc645536bc0efbb6203a984d1dd4a0605938b22a32f80733767bde511a9abd03"
     ],
     ".claude/agents/spec-writer.md": [
@@ -217,6 +218,7 @@
     ],
     "install-factory/template/claude-agents/reviewer-ux.md": [
       "10449060ca9c3630ed59686ad9256c04fcdaea08f9592ab3672de7ea170f4917",
+      "b413dfe58123f3cd487486a8982ff45c4ff97bfa0c678673dfeebd0664a67aa7",
       "bc645536bc0efbb6203a984d1dd4a0605938b22a32f80733767bde511a9abd03"
     ],
     "install-factory/template/claude-agents/spec-writer.md": [

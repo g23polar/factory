@@ -2,6 +2,11 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.8.1
+
+### The factory
+- The `reviewer-ux` agent no longer lists checks written for a different app. They told the UX reviewer to check flows, such as calendar connections and schedule proposals, that don't exist in your repo.
+
 ## 3.8.0
 
 ### The factory
