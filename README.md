@@ -106,7 +106,7 @@ Restart Claude Code in an Orca terminal on the repo's main checkout, label an is
 ```
 /factory run          # work through every open `factory` issue
 /factory run --auto   # the same queue, unattended: you approve each spec, and it keeps polling
-/factory run 42       # run one issue now
+/factory run 42       # run one issue now, or resume its paused job
 /factory approve 42   # approve the spec of issue 42's autonomous job and start its build
 /factory hack 42      # make issue 42's small change straight on the base branch, no PR
 /factory hack <text>  # file an issue from the text, then make it directly
@@ -347,6 +347,8 @@ None of these apply to autonomous jobs (`job create <issue> --auto`): they merge
 Type: `object`. Default: `{"poll_minutes": 10, "retries": 1}`
 
 Settings for `/factory run --auto` and the autonomous jobs it creates (`job create <issue> --auto`). `retries` is the number of fresh builder retries (`job retry <job>`) a stalled autonomous job gets before `job advance <job> failed`. `poll_minutes` is how often, in minutes, `/factory run --auto` looks for new issues, answered questions and approved specs.
+
+An autonomous job that can't go on, for example because its agent died, moves to the stage `paused` (`job pause <job>`). It holds no `concurrency` slot, so the queue keeps going. You get one notification and a comment on the issue with the reason. `/factory run <n>` resumes it (`job unpause <job>`) when a slot is free; nothing else does.
 
 #### `factory/checks.sh`
 The gate's commands, generated from your answers. Each step has a time limit. Steps that
