@@ -23,8 +23,8 @@ them together.
 1. `factory/bin/job summary`: every job's stage, round, PR, cost and time.
 2. `for f in factory/jobs/*/job.json; do jq -c '{id, issue, title, stage, round, pr, gate, reviews, cost_usd, started, ended, autonomous, retries}' "$f"; done`
    Keep the jobs whose `started` or `ended` is after `SINCE`, plus every job
-   not in `merged` or `rejected`. A `failed` job stays in the set like any
-   other unfinished stage. A job without `autonomous` or `retries` (made before
+   not in `merged` or `rejected`. A `failed` or `paused` job stays in the set like
+   any other unfinished stage. A job without `autonomous` or `retries` (made before
    autonomous mode) is not autonomous and has 0 retries.
 3. `factory/bin/job queue`: what runs next and what waits (`wait` lines, and
    `blocked` lines: issues GitHub lists as blocked by an open issue, with the
@@ -36,7 +36,8 @@ them together.
 
 For each job in `needs-human`, read `decision.md` for the question it asks. For
 each in `needs-info`, read the question in `intake.md`. For each in `failed`,
-read `failed.md`: its "From …" line and the reason after it. For each in
+read `failed.md`: its "From …" line and the reason after it. For each in `paused`,
+read `paused.md` the same way. For each in
 `spec-review`, read the `## Summary` bullets of `spec.md`. For a job in none of
 these, read only the first line of its latest files (`build.md`,
 `round-<N>/checks.md`, `round-<N>/review-*.md`). Read nothing else in full.
@@ -59,6 +60,8 @@ unless there are more than four jobs. Leave out a section that is empty.
      `/factory <anything>`";
    - each `failed` job: issue number, title, PR link (a draft) if any, the
      "From …" line and the reason in one or two lines;
+   - each `paused` job: issue number, title, the "From …" line, the reason in one or
+     two lines, and "resume with `/factory run <n>`";
    - mark a `needs-human` job with `autonomous: true` as a PR parked from an
      autonomous run, with the decision's question as for any `needs-human` job.
 2. **Landed**: jobs merged and commits on the base branch in the window.
