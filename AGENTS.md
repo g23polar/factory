@@ -30,6 +30,9 @@ autonomous jobs. A job created that way, with `factory/bin/job create <issue> --
 decide and record each assumption in the file they write. A stalled autonomous job gets up to
 `autonomy.retries` fresh build rounds with `factory/bin/job retry <id>`, then moves to `failed` (label
 `factory:failed`, PR left as a draft) with `factory/bin/job advance <id> failed` and a reason on stdin.
+An autonomous job the orchestrator can't move on (for example, its agent died) goes to `paused` with
+`factory/bin/job pause <id>` and a reason on stdin, saved in `paused.md`. It holds no concurrency slot
+and comes back only when the user types `/factory run <n>`, which runs `factory/bin/job unpause <id>`.
 
 Every checkout of this repo on the machine shares its test resources. Run anything that
 uses a shared one through `factory/bin/locked --max <seconds> <resource> <cmd>` (e.g.
