@@ -815,6 +815,7 @@ class RecordsTest(unittest.TestCase):
     def test_versions_compare_numerically(self):
         repo = installed_repo()
         edit_json(repo, COMMITTED, version="3.9.0")
+        edit_json(repo, LOCAL, version="3.8.0")
         self.assertEqual(blocked(make_plan(repo, newer("3.10.0"))), [])
         self.assertEqual(blocked(make_plan(repo, newer("3.8.0"))), [("newer-version", COMMITTED)])
 
