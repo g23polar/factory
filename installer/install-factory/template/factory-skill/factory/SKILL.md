@@ -16,7 +16,7 @@ tell the user; never work around it.
 ```
 /factory run          drain the queue: every open `factory` issue, `concurrency` at a time; also resumes
 /factory run --auto   the same queue, unattended: jobs it creates wait only for your approval of their spec, and it keeps polling
-/factory run <n>      run one issue now
+/factory run <n>      run one issue now; also resumes its paused job
 /factory approve <n>  approve the spec of issue #n's autonomous job and start its build
 /factory hack <n>     make the change issue #n describes yourself, straight on the base branch
 /factory hack <text>  file an issue from the text, then make it yourself the same way
@@ -57,10 +57,11 @@ build → gate → review pass. `factory/bin/job advance` sends the job to
 `needs-human` instead of another round when the last one fails.
 
 **Autonomous jobs** (`"autonomous": true` in `job.json`, set by
-`job create <n> --auto`) differ in four places: the spec waits in `spec-review`
+`job create <n> --auto`) differ in five places: the spec waits in `spec-review`
 for `/factory approve <n>`, agents decide instead of asking, silent workers are
-handled by you, and a stalled job is retried and then `failed` instead of going
-to `needs-human`. At each of those steps read `autonomous` from that job's
+handled by you, a stalled job is retried and then `failed` instead of going
+to `needs-human`, and a job you can't move on goes to `paused`, which holds no slot,
+until the user resumes it. At each of those steps read `autonomous` from that job's
 `job.json`; never infer it from the command that started the run. Everything not
 marked for autonomous jobs or `--auto` applies to every job.
 
@@ -89,6 +90,7 @@ through the scripts, or in a quick change the user starts with `/factory hack`.
 <repo>/factory/jobs/<job-id>/round-<N>/build-blocked.md the blocked build.md that `job retry` set aside
 <repo>/factory/jobs/<job-id>/decision.md                APPROVE or ESCALATE
 <repo>/factory/jobs/<job-id>/failed.md                  why an autonomous job failed
+<repo>/factory/jobs/<job-id>/paused.md                  why an autonomous job was paused, and from which stage
 <repo>/factory/jobs/<job-id>/feedback-<k>.md            the user's feedback on an escalated job
 <repo>/.worktrees/<job-id>/                    the job's worktree, on factory/<job-id>, from `job create`
 <repo>/factory/jobs/<job-id>/task-<tab>.md     the task each agent was dispatched with
@@ -219,7 +221,7 @@ gate's `round-<N-1>/checks.md`, the reviews in `round-<N-1>/`, or
   For an autonomous job, on that second refusal `job send` the builder the order to
   write `STATUS: BLOCKED` with the refusal as the reason under `## Blocked`, which
   leads to **Stalled jobs**. If it reports without doing so and `advance` refuses a
-  third time, leave the job as in **Silent workers**.
+  third time, pause the job as in step 3 of **Silent workers**.
 - `STATUS: BLOCKED`: `factory/bin/job advance <id> needs-human`. For an autonomous
   job, go to **Stalled jobs** instead.
 
@@ -271,8 +273,7 @@ An autonomous job parks in `needs-human` the same way, on an ESCALATE or a faile
 
 A job is finished for this run when it reaches `merged`, `rejected`,
 `needs-info` or `needs-human`. An autonomous job is also finished for this run in
-`spec-review` or `failed`, and when you left it in its stage as in
-**Silent workers**.
+`spec-review`, `failed` or `paused`.
 
 A person can merge a job's PR by hand at any stage. `factory/bin/job queue`
 then moves the job to `merged`, which closes its tabs and removes its worktree.
@@ -291,15 +292,50 @@ The job doesn't wait for the user. Never read the agent's terminal; go by the me
    writes its file with its best verdict. Do this at most once per dispatched task
    (one `spawn`, or one round sent to the builder; your answers and this order don't
    start a new task).
-3. **Otherwise leave the job.** If the worker stops again after that order, or it
-   `exited` or was `lost`, or `job send` refuses, run
-   `factory/bin/job notify <id> "<tab> stopped without finishing; the job stays in <stage>"`
-   once, leave the job in its stage and move on. Don't respawn the agent, and don't
-   act on the job or notify about it again in later cycles.
+3. **Otherwise pause the job.** If the worker stops again after that order, or it
+   `exited` or was `lost`, or `job send` refuses, pause the job with a short reason on
+   stdin (the tab and what happened), and move on. Don't respawn the agent:
 
-A late `worker_done` from a job you left is handled normally. Restarting the run,
-or the user asking for it, picks the job up again: a worker that is gone is
-replaced as in **Resuming**, and one that is still out but idle starts again at 1.
+   ```bash
+   factory/bin/job pause <id> <<'EOF'
+   <tab> <what happened, in one or two sentences>
+   EOF
+   ```
+
+   It frees the job's slot, records the reason in `paused.md`, comments on the issue and
+   notifies the user, so don't run `job notify` yourself. Exceptions:
+   - **A spec-writer revising a spec in `spec-review`.** The job holds no slot, so
+     there is nothing to pause: run
+     `factory/bin/job notify <id> "<tab> stopped without finishing; the job stays in spec-review"`
+     once and leave the job there.
+   - **`job pause` refuses.** Run `factory/bin/job notify <id> "<the refusal>"` once and
+     continue with the other jobs.
+
+**Paused jobs.** A `paused` job comes back only when the user asks for it, with
+`/factory run <n>` or in words through `/factory <anything>`. Never unpause one
+yourself: not in a later cycle, and not in a new or restarted run. Its agents no longer
+count as out. A late `worker_done` for it changes nothing: don't advance the job; its
+file is used once the job is unpaused.
+
+When the user asks, run `factory/bin/job unpause <id>`. If it refuses (no free slot,
+not paused), report its message and stop there for that job. Otherwise the job is back
+in the stage it was paused in, with `"unpaused": true` in `job.json`: its dead dispatch
+is already known, so don't pause it again for that. Pick the stage up from its files
+and dispatches, checked as in a cycle of **/factory run --auto**:
+
+- `gate` and `merging`: run the step, unless you are already running it or waiting out a
+  BUSY gate.
+- **The agent finished with its file written for this round**: advance the job from that
+  file.
+- **The agent is still out but idle**: start again at step 1 of **Silent workers**, as
+  for a new task. If it is still out and working, wait for it.
+- **The agent is gone (stopped, lost, or finished with no file for this round), or there
+  is no dispatch**: run the stage's step as in **Resuming**. For `build`, spawn a new
+  builder; don't `job send` to the one that is gone. For `review`, spawn every missing
+  reviewer in one go.
+
+The script removes `unpaused` at the next successful `job spawn`, `send`, `retry`, `pause` or
+stage move. A worker that stops after that is handled from step 1 as usual.
 
 **Stalled jobs.** The builder wrote `STATUS: BLOCKED`, or the gate failed or reviews
 want CHANGES in the last round. An autonomous job never goes to `needs-human` from
@@ -322,8 +358,8 @@ want CHANGES in the last round. An autonomous job never goes to `needs-human` fr
    EOF
    ```
 
-3. If either command refuses for another reason, leave the job as in step 3 of
-   **Silent workers**, with the refusal in the notification.
+3. If either command refuses for another reason, pause the job as in step 3 of
+   **Silent workers**, with the refusal as the reason.
 
 ## /factory run
 
@@ -351,7 +387,8 @@ want CHANGES in the last round. An autonomous job never goes to `needs-human` fr
    review (merge one to approve it, or give feedback with `/factory`),
    questions waiting on authors, and each `blocked` issue with its blockers
    (the line's note). Also list specs awaiting approval (`/factory approve <n>`),
-   autonomous jobs that failed, and autonomous jobs you left in their stage. Then run
+   autonomous jobs that failed, and `paused` jobs, each with its reason (from
+   `paused.md`) and `/factory run <n>` to resume it. Then run
    `factory/bin/job notify - "run settled: <n> jobs, <k> waiting on you"`.
 
 **Resuming.** State lives in files, so a new session picks up where a dead one
@@ -373,6 +410,7 @@ For autonomous jobs, also:
 - `spec-review` waits for `/factory approve <n>`; don't resume it. The exception is
   an unfinished revision whose spec-writer is gone (see **/factory approve <n>**).
 - `failed` is never resumed.
+- `paused` is never resumed without the user (see **Paused jobs**).
 - `build` in the first round after a `job retry` gets a newly spawned builder with the
   task in **Stalled jobs**, unless one was already dispatched for this round
   (`dispatches.builder.title` is `builder r<N>`). It is that round only when all of
@@ -396,7 +434,7 @@ says so: then stop the poll timer and finish with step 4 of **/factory run**. Un
 then skip that step, its closing summary and its `run settled` notification. Where
 this skill says to stop, wait, or tell the user about one job, notify once with
 `factory/bin/job notify <id> "<what happened>"` (`-` instead of `<id>` when there is
-no job) and continue with the others.
+no job) and continue with the others. `job pause` notifies by itself.
 
 **The poll timer.** Keep exactly one running for the whole run, alongside the waiter,
 whether or not any agent is out. Start it with `run_in_background` from `<repo>`:
@@ -414,14 +452,20 @@ is unreadable or wrong: notify once and start the timer again when it's fixed.
 `job queue`, `job.json` and the job's files, never from memory: your context may have
 been compacted. Run `factory/bin/job queue` and start its `new` and `resume` lines.
 That picks up new issues, answered `needs-info` jobs, and specs approved by hand with
-`job approve-spec`.
+`job approve-spec`. In the first cycle after the user types the command, also list the
+queue's `wait` lines, `paused` jobs included, without notifying about them.
 
 `job queue` prints `resume` for every job in a running stage, including those being
-worked on. So before acting on a `resume` line:
+worked on, but never for a `paused` job. If a `resume` job has `"unpaused": true` in
+`job.json`, it was unpaused but not restarted yet (by hand, or just before your context
+was compacted): pick it up as after `job unpause` in **Paused jobs**, and don't pause it
+for the dispatch that was already dead. If `worker-show` fails for it, leave it alone in
+this cycle. Before acting on any other `resume` line:
 
 - `needs-info`: the author replied; `advance <id> intake` as in **Resuming**.
 - `gate` and `merging` have no agent: run the step as in **Resuming**, unless you are
-  already running it or waiting out a BUSY gate, or you left the job.
+  already running it or waiting out a BUSY gate, or the job isn't autonomous and you
+  already reported that it is stuck there.
 - Any other stage: take its agent's dispatch from `job.json` `dispatches` (`intake`,
   `spec-writer`, `builder`, `approver`, or every `reviewer-<r>` in `review`) and run
   `orca orchestration worker-show --dispatch <dispatch> --json`. Its `result` says:
@@ -432,8 +476,10 @@ worked on. So before acting on a `resume` line:
     `live`, because the tab stays open.
   - **no dispatch, or finished with no file for this round**: run the stage's step as
     in **Resuming**.
-  - **stopped or lost** (`settled` with any other `state`): leave the job alone, as in
-    step 3 of **Silent workers**.
+  - **stopped or lost** (`settled` with any other `state`): pause the job as in step 3 of
+    **Silent workers**. A job that isn't autonomous can't be paused (`job pause` refuses
+    it): notify once, leave it in its stage, and don't act on it or notify about it
+    again in later cycles.
 
   The first cycle after the user types the command picks these jobs up again: for a
   stopped or lost agent run the stage's step as in **Resuming**, and treat an
@@ -482,10 +528,12 @@ Until the revision reports:
 
 ## /factory run <n>
 
-Run one issue with the same steps. If `factory/bin/job queue` shows a job for
-it, resume that job; otherwise `factory/bin/job create <n>`. If `job create`
-or `job advance` refuses because the issue is blocked, report its blockers
-from the error and stop. Finish with the summary line for that job.
+Run one issue with the same steps. If its job is `paused`, run
+`factory/bin/job unpause <id>` and go on as in **Paused jobs**. Otherwise, if
+`factory/bin/job queue` shows a job for it, resume that job; if not,
+`factory/bin/job create <n>`. If `job create` or `job advance` refuses because
+the issue is blocked, report its blockers from the error and stop. Finish with
+the summary line for that job.
 
 ## /factory hack
 
@@ -540,7 +588,9 @@ new feature, ask.
 - **What needs them**: run `factory/bin/job queue`. For each `wait` line, say
   what the job is waiting for: the question in `decision.md` for `needs-human`,
   the question in `intake.md` for `needs-info`, and for `spec-review` the bullets
-  under `## Summary` in `spec.md` with the command `/factory approve <n>`.
+  under `## Summary` in `spec.md` with the command `/factory approve <n>`. For `paused`,
+  give the reason in `paused.md` with the command `/factory run <n>`.
+- **Resuming a `paused` job**: the same as `/factory run <n>`.
 - **Feedback on a `needs-human` job**: pass their words verbatim on stdin:
 
   ```bash
