@@ -8,11 +8,15 @@ orchestrator never improvises them.
 
 Usage:
   job queue                      what /factory run should do with each labeled issue
-  job create <issue>             new job for an open `factory` issue, with its worktree; prints the job id.
-                                 Refuses an issue GitHub lists as blocked by an open issue in this repo
+  job create <issue> [--auto]    new job for an open `factory` issue, with its worktree; prints the job id.
+                                 Refuses an issue GitHub lists as blocked by an open issue in this repo.
+                                 --auto marks it autonomous: it stops in spec-review after the spec
   job spawn <job> <agent> [--model M]   start a factory agent in its own Orca tab (task on stdin)
   job send <job> <agent>         give a running agent its next task, e.g. the builder's next round (stdin)
   job advance <job> <stage>      move a job to <stage>, or refuse
+  job advance <job> failed       stalled autonomous job with no retry left → failed, with the reason (stdin) as failed.md
+  job retry <job>                stalled autonomous job → build, a fresh round; uses one of autonomy.retries
+  job approve-spec <job>         spec-review → build, starting round 1
   job merge <job>                APPROVE → sync with the base branch, gate, merge the PR
   job feedback <job>             needs-human → build, with your feedback (stdin) as feedback-<k>.md
   job reject <job>               needs-info or needs-human → rejected, with your reason (stdin) as rejection.md
@@ -47,10 +51,11 @@ MARKER = "<!-- factory -->"
 TRANSITIONS = {
     "intake": {"needs-info", "rejected", "spec"},
     "needs-info": {"intake", "rejected"},
-    "spec": {"build"},
-    "build": {"gate", "needs-human"},
-    "gate": {"review", "build", "needs-human"},
-    "review": {"approve", "build", "needs-human"},
+    "spec": {"build", "spec-review"},
+    "spec-review": {"build"},
+    "build": {"gate", "needs-human", "failed"},
+    "gate": {"review", "build", "needs-human", "failed"},
+    "review": {"approve", "build", "needs-human", "failed"},
     "approve": {"merging", "needs-human"},
     "merging": {"needs-human"},
     "needs-human": {"build", "rejected"},
@@ -58,8 +63,10 @@ TRANSITIONS = {
 TERMINAL = {"merged", "rejected"}
 # Any unfinished job can move to merged once its PR is merged on GitHub,
 # whether the factory merged it or a person did mid-round.
-WAITING = {"needs-info", "needs-human"}
+WAITING = {"needs-info", "needs-human", "spec-review"}
+REJECTABLE = {"needs-info", "needs-human"}
 CONCURRENCY = CONFIG["concurrency"]
+AUTONOMY = {"poll_minutes": 10, "retries": 1, **(CONFIG.get("autonomy") or {})}
 
 
 class Refused(Exception):
@@ -180,7 +187,7 @@ ORCA_STATUS = {
     "intake": "in-progress", "needs-info": "in-review",
     "spec": "in-progress", "build": "in-progress", "gate": "in-progress",
     "review": "in-review", "approve": "in-review", "merging": "in-review",
-    "needs-human": "in-review",
+    "needs-human": "in-review", "spec-review": "in-review", "failed": "in-review",
 }
 
 
@@ -241,8 +248,8 @@ def all_jobs():
 
 
 def running(jobs):
-    """Jobs holding a concurrency slot: every job not finished or waiting."""
-    return [j for j in jobs if j["stage"] not in TERMINAL | WAITING]
+    """Jobs holding a concurrency slot: every job not finished, waiting or failed."""
+    return [j for j in jobs if j["stage"] not in TERMINAL | WAITING | {"failed"}]
 
 
 def require_slot(job_id):
@@ -361,6 +368,20 @@ def unlabel_needs_human(job):
         label("pr", job["pr"], remove=LABELS["needs_human"])
 
 
+def failed_label():
+    return LABELS.get("failed", "factory:failed")
+
+
+def unlabel_failed(job):
+    """Best effort: the job's PR was merged after it failed."""
+    for kind, number in (("issue", job["issue"]), ("pr", job["pr"])):
+        if number:
+            try:
+                label(kind, number, remove=failed_label())
+            except Refused as e:
+                print(f"job: couldn't remove {failed_label()} from {kind} #{number}: {e}", file=sys.stderr)
+
+
 def notify(title, message):
     """Best effort macOS notification. Title and message go in as osascript's argv,
     never into the script text: both can carry untrusted issue text."""
@@ -378,10 +399,12 @@ def notify(title, message):
 
 
 def notify_waiting(job):
-    """The job now waits on the user: needs-info or needs-human."""
+    """The job now waits on the user: needs-info, needs-human or spec-review."""
     d = job_dir(job["id"])
     if job["stage"] == "needs-info":
         title, why = "Factory: needs info", "intake needs more detail on the issue"
+    elif job["stage"] == "spec-review":
+        title, why = "Factory: spec awaiting approval", f"run `job approve-spec {job['id']}` to start the build"
     else:
         title = "Factory: needs a human"
         lines = (d / "decision.md").read_text().split("\n")[1:] if (d / "decision.md").exists() else []
@@ -487,7 +510,7 @@ def sync(job):
         rd = round_dir(job)
         gate = header(rd / "checks.md").get("GATE") if (rd / "checks.md").exists() else None
         job["gate"] = gate
-        if job["agents"] and job["stage"] in {"review", "approve", "merging", "merged", "needs-human"}:
+        if job["agents"] and job["stage"] in {"review", "approve", "merging", "merged", "needs-human", "failed"}:
             job["reviews"] = {}
             for r in reviewers(job):
                 line = first_line(rd / f"review-{r}.md")
@@ -533,7 +556,43 @@ def next_round(job):
     job["reviews"] = {}
 
 
-def advance(job, stage):
+def autonomous(job):
+    return job.get("autonomous") is True
+
+
+def require_stalled(job):
+    """An autonomous job is stalled when its builder is blocked, or its gate
+    failed or its reviews want changes in the last round. Refused otherwise."""
+    d = job_dir(job["id"])
+    stage = job["stage"]
+    last = job["round"] >= job["round_limit"]
+    if stage == "build":
+        status = first_line(d / "build.md")
+        require(status == "STATUS: BLOCKED", f"build.md starts with {status!r}, not STATUS: BLOCKED")
+    elif stage == "gate":
+        checks = round_dir(job) / "checks.md"
+        require(checks.exists(), f"run the gate first: factory/bin/gate {job['id']}")
+        h = header(checks)
+        require(h.get("COMMIT") == git(job, "rev-parse", "HEAD").stdout.strip(),
+                "checks.md was written for another commit; run the gate again")
+        require(h.get("GATE") == "FAIL", "the gate didn't fail")
+        require(last, f"round {job['round']} of {job['round_limit']}: go to build")
+    elif stage == "review":
+        check_reviews_done(job)
+        require(any(v == "CHANGES" for v in job["reviews"].values()), "every review passed")
+        require(last, f"round {job['round']} of {job['round_limit']}: go to build")
+    else:
+        raise Refused(f"{job['id']} is in {stage}: only a blocked build, a failed gate or "
+                      "reviews wanting changes in the last round are stalled")
+
+
+def retries_used(job):
+    return f"{job.get('retries', 0)}/{AUTONOMY['retries']}"
+
+
+def advance(job, stage, approved=False, reason=None):
+    """`approved` is set only by `job approve-spec`, the one way out of spec-review.
+    `reason` is the stdin of `job advance <job> failed`."""
     old = job["stage"]
     require(stage in TRANSITIONS.get(old, set()) or (stage == "merged" and old not in TERMINAL),
             f"{job['id']}: {old} → {stage} is not a legal transition")
@@ -545,8 +604,18 @@ def advance(job, stage):
         require(job["pr"] and pr_state(job) == "MERGED", "the PR isn't merged")
         if old == "needs-human":
             unlabel_needs_human(job)
+        elif old == "failed":
+            unlabel_failed(job)
 
-    elif stage == "rejected" and old in WAITING:
+    elif stage == "failed":
+        require(autonomous(job), f"{job['id']} isn't autonomous: only autonomous jobs can fail")
+        require_stalled(job)
+        require(job.get("retries", 0) >= AUTONOMY["retries"],
+                f"{job['id']} has used {retries_used(job)} retries: `job retry {job['id']}` first")
+        require(reason and reason.strip(), "no reason on stdin")
+        fail_job(job, reason.strip())
+
+    elif stage == "rejected" and old in REJECTABLE:
         require((d / "rejection.md").exists(), "use `job reject` to reject a waiting job")
         reason = (d / "rejection.md").read_text().split("\n", 1)[1].strip()
         comment("issue", job["issue"], f"### Factory: rejected\n\n{reason}")
@@ -587,7 +656,19 @@ def advance(job, stage):
         label("issue", job["issue"], remove=LABELS["needs_info"])
 
     elif old == "spec":
+        if autonomous(job):
+            require(stage == "spec-review", f"{job['id']} is autonomous: spec → spec-review, "
+                                            f"then `job approve-spec {job['id']}`")
+        else:
+            require(stage == "build", f"{job['id']} isn't autonomous: spec → build")
         require((d / "spec.md").exists(), "spec.md doesn't exist")
+        if stage == "build":
+            next_round(job)
+
+    elif old == "spec-review":
+        require(approved, f"use `job approve-spec {job['id']}` to start the build")
+        require((d / "spec.md").exists(), "spec.md doesn't exist")
+        require_slot(job["id"])
         next_round(job)
 
     elif old == "build" and stage == "gate":
@@ -662,19 +743,10 @@ def advance(job, stage):
 
     if stage == "needs-human":
         body = f"### Factory: needs a human\n\n{(d / 'decision.md').read_text().split(chr(10), 1)[1].strip()}"
-        draft = None
-        if not job["pr"]:
-            # A builder blocked in round 1 may already have opened its draft PR
-            # without the job recording it: find it so it gets the label too.
-            # It stays a draft: the work in it isn't finished. Best effort: a
-            # failed lookup must not stop the job from reaching needs-human.
-            try:
-                prs = gh_json("pr", "list", "--head", job["branch"], "--state", "open", "--json", "number,url")
-            except Refused:
-                prs = None
-            if isinstance(prs, list) and len(prs) == 1:
-                draft = prs[0]["number"]
-                job["pr"], job["pr_url"] = draft, prs[0]["url"]
+        # A builder blocked in round 1 may already have opened its draft PR
+        # without the job recording it: find it so it gets the label too.
+        # It stays a draft: the work in it isn't finished.
+        draft = None if job["pr"] else find_draft_pr(job)
         if job["pr"] and job["pr"] != draft:
             if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
                 gh("pr", "ready", str(job["pr"]))
@@ -696,10 +768,42 @@ def advance(job, stage):
         run(["git", "branch", "-D", job["branch"]], check=False)
 
     job["stage"] = stage
-    job["ended"] = now() if stage in TERMINAL | WAITING else None
+    job["ended"] = now() if stage in TERMINAL | WAITING | {"failed"} else None
     if stage in WAITING:
         notify_waiting(job)
     return job
+
+
+def find_draft_pr(job):
+    """A builder may have opened its draft PR without the job recording it: find
+    it and record it. Best effort: a failed lookup must not stop the move."""
+    try:
+        prs = gh_json("pr", "list", "--head", job["branch"], "--state", "open", "--json", "number,url")
+    except Refused:
+        prs = None
+    if isinstance(prs, list) and len(prs) == 1:
+        job["pr"], job["pr_url"] = prs[0]["number"], prs[0]["url"]
+        return prs[0]["number"]
+    return None
+
+
+def fail_job(job, reason):
+    """The side effects of → failed. The PR stays a draft and the worktree stays."""
+    d = job_dir(job["id"])
+    (d / "failed.md").write_text(f"FAILED\n\nFrom {job['stage']} in round {job['round']} after "
+                                 f"{job.get('retries', 0)} of {AUTONOMY['retries']} retries.\n\n{reason}\n")
+    comment("issue", job["issue"], f"### Factory: failed\n\n{reason}")
+    if not job["pr"]:
+        find_draft_pr(job)
+    name = failed_label()
+    run(["gh", "label", "create", name, "--color", "B60205",
+         "--description", "Factory gave up on this job", "--force"], check=False)
+    for kind, number in (("issue", job["issue"]), ("pr", job["pr"])):
+        if number:
+            try:
+                label(kind, number, add=name)
+            except Refused as e:
+                print(f"job: couldn't add {name} to {kind} #{number}: {e}", file=sys.stderr)
 
 
 # ---- Commands --------------------------------------------------------------
@@ -710,7 +814,7 @@ def slugify(title):
     return "-".join(words) or "issue"
 
 
-def cmd_create(number):
+def cmd_create(number, auto=False):
     existing = [j for j in all_jobs() if j["issue"] == int(number)]
     if existing:
         die(f"issue #{number} already has job {existing[0]['id']} ({existing[0]['stage']})")
@@ -740,7 +844,7 @@ def cmd_create(number):
         "worktree": str(REPO / ".worktrees" / job_id),
         "stage": "intake", "round": 0, "round_limit": CONFIG["max_rounds"],
         "intake": None, "agents": None, "gate": None, "reviews": {},
-        "cost_usd": 0.0, "started": now(), "ended": None,
+        "cost_usd": 0.0, "started": now(), "ended": None, "autonomous": auto, "retries": 0,
     }
     write_issue_md(job)
     save(job)  # recorded first: if the worktree fails, `job spawn` makes it later
@@ -779,6 +883,17 @@ def make_worktree(job):
 # hears `worker_done` (or an escalation) from Orca's mailbox.
 
 def worker_footer(job, agent):
+    if autonomous(job):
+        return (
+            "This job is autonomous: never ask the user a question and never wait for them. "
+            "This overrides the Orca brief above and any other instruction to ask. Never use "
+            "`orca orchestration ask`, even though the brief says to. When something is unclear, "
+            "make the decision yourself and record each assumption in the file you write, under "
+            "`## Assumptions`. A verdict your agent instructions define (`NEEDS-INFO`, "
+            "`STATUS: BLOCKED`, `ESCALATE`) is not a question: still write it when it applies. "
+            "Do your job exactly as your agent instructions say. "
+            "When your file is written, report worker_done with that file's first line as the summary."
+        )
     return (
         "You run in your own Orca tab, and the user can read and answer you there. "
         "This overrides the Orca brief above where they differ: if you need the user or "
@@ -792,7 +907,8 @@ def worker_footer(job, agent):
 
 def job_header(job):
     return (f"Job: {job['id']}. Job folder: {job_dir(job['id'])}/. Main checkout: {REPO}. "
-            f"Worktree: {job['worktree']}. Branch: {job['branch']}. Base: origin/{BASE}. Issue: #{job['issue']}.")
+            f"Worktree: {job['worktree']}. Branch: {job['branch']}. Base: origin/{BASE}. Issue: #{job['issue']}."
+            + (" Autonomous: yes." if autonomous(job) else ""))
 
 
 def orca_strict(*args):
@@ -931,6 +1047,8 @@ def cmd_queue():
                 replied_rows.append(("resume", n, j["id"], j["stage"], "author replied"))
             else:
                 other_rows.append(("wait", n, j["id"], j["stage"], "waiting for the author"))
+        elif j["stage"] == "spec-review":
+            other_rows.append(("wait", n, j["id"], j["stage"], "spec awaiting approval"))
         elif j["stage"] == "needs-human":
             other_rows.append(("wait", n, j["id"], j["stage"], f"merge PR #{j['pr']}, or give feedback"
                                if j["pr"] else "give feedback"))
@@ -938,11 +1056,14 @@ def cmd_queue():
             other_rows.append(("skip", n, j["id"], j["stage"], f"rejected; delete factory/jobs/{j['id']} to retry"))
         elif j["stage"] == "merged":
             other_rows.append(("skip", n, j["id"], j["stage"], "merged"))
+        elif j["stage"] == "failed":
+            other_rows.append(("skip", n, j["id"], j["stage"], f"failed; see factory/jobs/{j['id']}/failed.md, "
+                               f"delete factory/jobs/{j['id']} to start over"))
         else:
             lookup(n)
             running_rows.append(("resume", n, j["id"], j["stage"], f"round {j['round']}"))
     for n, j in sorted(jobs.items()):
-        if n not in open_numbers and j["stage"] not in TERMINAL | WAITING:
+        if n not in open_numbers and j["stage"] not in TERMINAL | WAITING | {"failed"}:
             other_rows.append(("skip", n, j["id"], j["stage"], f"issue is closed or no longer labeled {LABELS['queue']}"))
     cycles = blocker_cycles(blockers)
 
@@ -1023,7 +1144,8 @@ def cmd_merge(job):
         print(f"{job['id']}: needs-human: {why.splitlines()[0]}")
 
     git(job, "fetch", "origin", BASE)
-    blockers = auto_merge_blockers(job)
+    # An autonomous job merges on every APPROVE: the auto_merge policy is for the rest.
+    blockers = [] if autonomous(job) else auto_merge_blockers(job)
     if blockers:
         return fail("The approver approved, but this repo's auto-merge policy "
                     "(config.json `auto_merge`) needs a human to merge it:\n\n"
@@ -1067,8 +1189,32 @@ def cmd_feedback(job, text):
     print(f"{job['id']}: feedback-{k}.md, round {job['round']}")
 
 
+def cmd_retry(job):
+    """A stalled autonomous job gets a fresh build round, up to autonomy.retries times."""
+    require(autonomous(job), f"{job['id']} isn't autonomous: only autonomous jobs retry")
+    require_stalled(job)
+    require(job.get("retries", 0) < AUTONOMY["retries"],
+            f"{job['id']} has used {retries_used(job)} retries; next: `job advance {job['id']} failed`")
+    job["retries"] = job.get("retries", 0) + 1
+    if job["stage"] == "build":
+        # Keep the blockers for the next builder, but never let them count again.
+        (job_dir(job["id"]) / "build.md").rename(round_dir(job) / "build-blocked.md")
+    job["round_limit"] = job["round"] + CONFIG["max_rounds"]
+    next_round(job)
+    job["stage"] = "build"
+    save(job)
+    print(f"{job['id']}: build (round {job['round']}), retry {retries_used(job)}")
+
+
+def cmd_approve_spec(job):
+    if job["stage"] != "spec-review":
+        die(f"{job['id']} is in {job['stage']}, not spec-review")
+    save(advance(job, "build", approved=True))
+    print(f"{job['id']}: {job['stage']} (round {job['round']})")
+
+
 def cmd_reject(job, text):
-    if job["stage"] not in WAITING:
+    if job["stage"] not in REJECTABLE:
         die(f"{job['id']} is in {job['stage']}, not needs-info or needs-human")
     if not text.strip():
         die("no reason on stdin")
@@ -1134,16 +1280,21 @@ def main(argv):
     try:
         if cmd == "queue" and not args:
             cmd_queue()
-        elif cmd == "create" and len(args) == 1 and args[0].isdigit():
-            cmd_create(args[0])
+        elif cmd == "create" and len(args) in (1, 2) and args[0].isdigit() and args[1:] in ([], ["--auto"]):
+            cmd_create(args[0], auto=len(args) == 2)
         elif cmd == "spawn" and len(args) in (2, 4) and (len(args) == 2 or args[2] == "--model"):
             cmd_spawn(resolve(args[0]), args[1], args[3] if len(args) == 4 else None, sys.stdin.read())
         elif cmd == "send" and len(args) == 2:
             cmd_send(resolve(args[0]), args[1], sys.stdin.read())
         elif cmd == "advance" and len(args) == 2:
-            job = advance(sync(resolve(args[0])), args[1])
+            reason = sys.stdin.read() if args[1] == "failed" else None
+            job = advance(sync(resolve(args[0])), args[1], reason=reason)
             save(sync(job))
             print(f"{job['id']}: {job['stage']} (round {job['round']})")
+        elif cmd == "retry" and len(args) == 1:
+            cmd_retry(sync(resolve(args[0])))
+        elif cmd == "approve-spec" and len(args) == 1:
+            cmd_approve_spec(sync(resolve(args[0])))
         elif cmd == "merge" and len(args) == 1:
             cmd_merge(resolve(args[0]))
         elif cmd == "feedback" and len(args) == 1:

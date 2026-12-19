@@ -33,7 +33,9 @@
     "factory/checks.sh",
     "factory/config.json",
     "factory/bin/*",
-    "factory/tests/*", "factory/install.json", ".rtk/**"
+    "factory/tests/*",
+    "factory/install.json",
+    ".rtk/**"
   ],
   "ports": {
     "base": 5100,
@@ -87,5 +89,9 @@
       "LICENSE",
       "*"
     ]
+  },
+  "autonomy": {
+    "poll_minutes": 10,
+    "retries": 1
   }
 }
