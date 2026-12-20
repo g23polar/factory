@@ -2,6 +2,14 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.10.0
+
+### The factory
+- `job cancel <job>`, with your reason on stdin, ends a job you no longer want from any stage except `merging`, `merged`, `rejected` and `failed`. Before, only `needs-info` and `needs-human` jobs could be ended, with `job reject`, which works as before.
+- It discards the job's unmerged work: it closes the job's tabs and PR, and deletes its worktree and its local and remote branch. It posts the reason on the issue, removes the factory labels and moves the job to `rejected`. The issue stays open, and `/factory hack <n>` works on it afterwards.
+- If Orca, git or GitHub fails on the way, the job still ends. The command prints a `couldn't …` line for each step you have to do by hand.
+- Ask for it with `/factory <anything>`, for example "cancel #12, I'll do it myself". The orchestrator never cancels a job by its own choice.
+
 ## 3.9.2
 
 ### The installer
