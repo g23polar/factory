@@ -797,7 +797,7 @@ class RecordsTest(unittest.TestCase):
     def test_versions(self):
         for record, side in ((COMMITTED, "committed"), (LOCAL, "local")):
             repo = installed_repo()
-            for version in ("999.0.0", NEXT_PATCH, "3.10.0", "9" * 5000 + ".0.0"):
+            for version in ("999.0.0", NEXT_PATCH, "10.0.0", "9" * 5000 + ".0.0"):
                 edit_json(repo, record, version=version)
                 plan = make_plan(repo)
                 self.assertEqual(blocked(plan), [("newer-version", record)], version)
