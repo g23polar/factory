@@ -22,6 +22,9 @@ Usage:
   job merge <job>                APPROVE → sync with the base branch, gate, merge the PR
   job feedback <job>             needs-human → build, with your feedback (stdin) as feedback-<k>.md
   job reject <job>               needs-info or needs-human → rejected, with your reason (stdin) as rejection.md
+  job cancel <job>               any stage but merging, merged, rejected and failed → rejected, with your reason (stdin)
+                                 as rejection.md. Discards unmerged work: closes the tabs and the PR, deletes the
+                                 worktree and the branch
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
   job sync <job>                 refresh reviews, gate and cost from the job's files
   job summary [<job>...]         table of jobs: issue, stage, PR, cost, time
@@ -67,6 +70,8 @@ TERMINAL = {"merged", "rejected"}
 # whether the factory merged it or a person did mid-round.
 WAITING = {"needs-info", "needs-human", "spec-review", "paused"}
 REJECTABLE = {"needs-info", "needs-human"}
+CANCELLABLE = {"intake", "spec", "spec-review", "build", "gate", "review", "approve",
+               "paused", "needs-info", "needs-human"}
 CONCURRENCY = CONFIG["concurrency"]
 AUTONOMY = {"poll_minutes": 10, "retries": 1, **(CONFIG.get("autonomy") or {})}
 
@@ -778,17 +783,25 @@ def advance(job, stage, approved=False, reason=None):
     return job
 
 
+def record_open_pr(job):
+    """Find the open PR from the job's branch and record it. None when there is
+    none; Refused when the lookup fails or finds several."""
+    prs = gh_json("pr", "list", "--head", job["branch"], "--state", "open", "--json", "number,url")
+    require(isinstance(prs, list), f"expected a list, got {type(prs).__name__}")
+    require(len(prs) < 2, f"found {len(prs)} open PRs")
+    if not prs:
+        return None
+    job["pr"], job["pr_url"] = prs[0]["number"], prs[0]["url"]
+    return job["pr"]
+
+
 def find_draft_pr(job):
     """A builder may have opened its draft PR without the job recording it: find
     it and record it. Best effort: a failed lookup must not stop the move."""
     try:
-        prs = gh_json("pr", "list", "--head", job["branch"], "--state", "open", "--json", "number,url")
+        return record_open_pr(job)
     except Refused:
-        prs = None
-    if isinstance(prs, list) and len(prs) == 1:
-        job["pr"], job["pr_url"] = prs[0]["number"], prs[0]["url"]
-        return prs[0]["number"]
-    return None
+        return None
 
 
 def fail_job(job, reason):
@@ -1271,6 +1284,79 @@ def cmd_reject(job, text):
     print(f"{job['id']}: rejected")
 
 
+def attempt(what, step, by_hand="do it by hand"):
+    """Run one step of a cancel. A failure must not stop the steps after it, so it
+    only prints one line. None when the step failed."""
+    try:
+        return step()
+    except Exception as e:  # noqa: BLE001 — see above
+        print(f"job: couldn't {what}; {by_hand}: {' '.join(str(e).split())}", file=sys.stderr)
+        return None
+
+
+def delete_branch(cmd, missing):
+    """Run a git command that deletes a branch. A branch that is already gone
+    (git's error contains `missing`) is fine."""
+    res = run(cmd, check=False)
+    error = (res.stderr or res.stdout).strip()
+    require(res.returncode == 0 or missing in error, error)
+
+
+def cancel_teardown(job):
+    """Close the job's tabs, which ends its agents, then remove its worktree and local branch."""
+    remove = ["git", "worktree", "remove", "--force", job["worktree"]]
+    if Path(job["worktree"]).exists():
+        if not orca("terminal", "close", "--worktree", f"path:{job['worktree']}", "--all"):
+            print(f"job: couldn't close {job['id']}'s Orca tabs; close them by hand", file=sys.stderr)
+        attempt(f"remove the worktree {job['worktree']}", lambda: run(remove))
+    else:
+        # git may still list a worktree whose folder is gone, and then refuses to delete its branch.
+        run(remove, check=False)
+    attempt(f"delete the local branch {job['branch']}",
+            lambda: delete_branch(["git", "branch", "-D", job["branch"]], "not found"))
+
+
+def cmd_cancel(job, reason):
+    """End a job from any stage but `merging`. The local work and the saved state come
+    before the first GitHub change, so a GitHub error can't leave it half cancelled."""
+    old, reason = job["stage"], reason.strip()
+    require(old in CANCELLABLE, f"{job['id']} is in {old}, which can't be cancelled")
+    require(reason, "no reason on stdin")
+    if job["pr"]:
+        state = attempt(f"check whether PR #{job['pr']} is merged", lambda: pr_state(job), "check it by hand")
+        require(state != "MERGED", f"PR #{job['pr']} is already merged: run `job queue`, "
+                                   f"which moves {job['id']} to merged")
+    sync(job)
+    where = f"{old} (paused from {job['paused_from']})" if old == "paused" else old
+    login = attempt("read your GitHub login", operator, "rejection.md names the factory's operator instead")
+    who = f"@{login}" if login else "the factory's operator"
+
+    cancel_teardown(job)
+    (job_dir(job["id"]) / "rejection.md").write_text(
+        f"REJECTED\n\nThe job was cancelled by {who} while it was in {where}.\n\n{reason}\n")
+    job["stage"] = "rejected"
+    job["ended"] = now()
+    job.pop("paused_from", None)
+    job.pop("unpaused", None)
+    save(job)
+
+    issue = job["issue"]
+    attempt(f"comment on issue #{issue}", lambda: comment(
+        "issue", issue, f"### Factory: cancelled\n\n{reason}\n\nCancelled in {where}."))
+    for name in (LABELS["queue"], LABELS["needs_info"], LABELS["needs_human"]):
+        attempt(f"remove the label {name} from issue #{issue}", lambda: label("issue", issue, remove=name))
+    if not job["pr"] and attempt(f"look up the PR from {job['branch']}", lambda: record_open_pr(job),
+                                 "close it by hand if there is one"):
+        save(job)
+    if job["pr"]:
+        attempt(f"remove the label {LABELS['needs_human']} from PR #{job['pr']}",
+                lambda: label("pr", job["pr"], remove=LABELS["needs_human"]))
+        attempt(f"close PR #{job['pr']}", lambda: gh("pr", "close", str(job["pr"])))
+    attempt(f"delete the remote branch {job['branch']}", lambda: delete_branch(
+        ["git", "push", "origin", "--delete", job["branch"]], "remote ref does not exist"))
+    print(f"{job['id']}: cancelled")
+
+
 def cmd_agents(job, spec):
     if job["stage"] != "intake" or (job["intake"] or {}).get("decision") != "ACCEPT":
         die(f"{job['id']}: route only an intake job that intake ACCEPTed")
@@ -1353,6 +1439,8 @@ def main(argv):
             cmd_feedback(resolve(args[0]), sys.stdin.read())
         elif cmd == "reject" and len(args) == 1:
             cmd_reject(resolve(args[0]), sys.stdin.read())
+        elif cmd == "cancel" and len(args) == 1:
+            cmd_cancel(resolve(args[0]), sys.stdin.read())
         elif cmd == "agents" and len(args) == 2:
             cmd_agents(sync(resolve(args[0])), args[1])
         elif cmd == "sync" and len(args) == 1:
