@@ -71,7 +71,7 @@ class BlockersTest(unittest.TestCase):
             setattr(self.mod, name, lambda *a, **k: None)
 
     def add_issue(self, n):
-        self.issues.append({"number": n, "title": f"issue {n}"})
+        self.issues.append({"number": n, "title": f"issue {n}", "labels": [{"name": "factory"}]})
 
     def add_job(self, n, stage, round=1):
         job_id = f"{n:03d}-x"

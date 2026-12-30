@@ -9,7 +9,9 @@ orchestrator never improvises them.
 Usage:
   job queue                      what /factory run should do with each labeled issue
   job create <issue> [--auto]    new job for an open `factory` issue, with its worktree; prints the job id.
-                                 Refuses an issue GitHub lists as blocked by an open issue in this repo.
+                                 Refuses an issue GitHub lists as blocked by an open issue in this repo,
+                                 and a locked one (labeled `locked`: another factory has it). Locks the
+                                 issue it takes; of two factories claiming at once, the first claim wins
                                  --auto marks it autonomous: it stops in spec-review after the spec
   job spawn <job> <agent> [--model M]   start a factory agent in its own Orca tab (task on stdin)
   job send <job> <agent>         give a running agent its next task, e.g. the builder's next round (stdin)
@@ -21,10 +23,11 @@ Usage:
   job approve-spec <job>         spec-review → build, starting round 1
   job merge <job>                APPROVE → sync with the base branch, gate, merge the PR
   job feedback <job>             needs-human → build, with your feedback (stdin) as feedback-<k>.md
-  job reject <job>               needs-info or needs-human → rejected, with your reason (stdin) as rejection.md
+  job reject <job>               needs-info or needs-human → rejected, with your reason (stdin) as rejection.md;
+                                 removes the issue's lock
   job cancel <job>               any stage but merging, merged, rejected and failed → rejected, with your reason (stdin)
                                  as rejection.md. Discards unmerged work: closes the tabs and the PR, deletes the
-                                 worktree and the branch
+                                 worktree and the branch, and removes the issue's lock
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
   job sync <job>                 refresh reviews, gate and cost from the job's files
   job summary [<job>...]         table of jobs: issue, stage, PR, cost, time
@@ -52,6 +55,9 @@ CONFIG = json.loads((FACTORY / "config.json").read_text())
 LABELS = CONFIG["labels"]
 BASE = CONFIG["base_branch"]
 MARKER = "<!-- factory -->"
+LOCK_MARKER = "<!-- factory-lock -->"
+# Only claims from people with write access count: anyone can comment.
+LOCK_AUTHORS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 TRANSITIONS = {
     "intake": {"needs-info", "rejected", "spec"},
@@ -380,6 +386,70 @@ def failed_label():
     return LABELS.get("failed", "factory:failed")
 
 
+def lock_label():
+    return LABELS.get("locked", "locked")
+
+
+def lock_winner(timeline):
+    """The id of the claim comment that holds the issue's lock, or None: the lowest
+    trusted claim since the lock label was last removed. Every factory reads the
+    same timeline, so all of them pick the same winner."""
+    start = 0
+    for i, e in enumerate(timeline):
+        if e.get("event") == "unlabeled" and (e.get("label") or {}).get("name") == lock_label():
+            start = i + 1
+    return min((e["id"] for e in timeline[start:]
+                if e.get("event") == "commented" and LOCK_MARKER in (e.get("body") or "")
+                and e.get("author_association") in LOCK_AUTHORS), default=None)
+
+
+def issue_timeline(number):
+    pages = gh_json("api", "--paginate", "--slurp", f"repos/{{owner}}/{{repo}}/issues/{number}/timeline?per_page=100")
+    return [e for page in pages for e in page]
+
+
+def delete_comment(comment_id):
+    """Best effort: a leftover claim never changes the winner."""
+    try:
+        gh("api", "-X", "DELETE", f"repos/{{owner}}/{{repo}}/issues/comments/{comment_id}")
+    except Refused as e:
+        print(f"job: couldn't delete claim comment {comment_id}: {e}", file=sys.stderr)
+
+
+def claim(number, job_id):
+    """Lock issue <number> for this factory, or die. The label is added before the
+    claim comment, and stays on any failure after it: it may belong to a winner."""
+    name = lock_label()
+    run(["gh", "label", "create", name, "--color", "5319E7",
+         "--description", "A factory is working on this issue"], check=False)
+    try:
+        label("issue", number, add=name)
+    except Refused as e:
+        die(f"issue #{number}: couldn't add the {name} label: {e}")
+    mine = None
+    try:
+        body = f"{MARKER}\n{LOCK_MARKER}\n### Factory: locked\n\n@{operator()} is starting job {job_id} on this issue."
+        mine = gh_json("api", "-X", "POST", f"repos/{{owner}}/{{repo}}/issues/{number}/comments",
+                       "-f", f"body={body}")["id"]
+        winner = lock_winner(issue_timeline(number))
+    except (Refused, ValueError, TypeError, KeyError) as e:
+        if mine is not None:
+            delete_comment(mine)
+        die(f"issue #{number}: couldn't claim it: {' '.join(str(e).split())}. The issue may now carry the "
+            f"{name} label with no job: remove the label by hand if no factory is working on it")
+    if winner != mine:
+        delete_comment(mine)
+        die(f"issue #{number} is locked: another factory claimed it first")
+
+
+def unlock(number):
+    """Best effort: a failed removal never blocks the rejection."""
+    try:
+        label("issue", number, remove=lock_label())
+    except Refused as e:
+        print(f"job: couldn't remove the {lock_label()} label from issue #{number}: {e}", file=sys.stderr)
+
+
 def unlabel_failed(job):
     """Best effort: the job's PR was merged after it failed."""
     for kind, number in (("issue", job["issue"]), ("pr", job["pr"])):
@@ -629,6 +699,7 @@ def advance(job, stage, approved=False, reason=None):
         comment("issue", job["issue"], f"### Factory: rejected\n\n{reason}")
         waiting = LABELS["needs_info"] if old == "needs-info" else LABELS["needs_human"]
         label("issue", job["issue"], remove=f"{LABELS['queue']},{waiting}")
+        unlock(job["issue"])
         if job["pr"]:
             if old == "needs-human":
                 label("pr", job["pr"], remove=LABELS["needs_human"])
@@ -649,6 +720,7 @@ def advance(job, stage, approved=False, reason=None):
             assign("issue", job["issue"], fetch_issue(job["issue"])["author"]["login"])
         elif stage == "rejected":
             label("issue", job["issue"], remove=LABELS["queue"])
+            unlock(job["issue"])
         else:
             refresh_base(job)
 
@@ -850,9 +922,12 @@ def cmd_create(number, auto=False):
         die(f"issue #{number}: {e}")
     if blockers:
         die(f"issue #{number} is blocked by {issue_refs(blockers)}; close them or remove the link on GitHub first")
+    if lock_label() in {l["name"] for l in issue["labels"]}:
+        die(f"issue #{number} is locked: another factory is working on it")
     JOBS.mkdir(parents=True, exist_ok=True)
     numbers = [int(p.name.split("-")[0]) for p in JOBS.iterdir() if p.name[:3].isdigit()]
     job_id = f"{max(numbers, default=0) + 1:03d}-{slugify(issue['title'])}"
+    claim(number, job_id)
     job_dir(job_id).mkdir()
     job = {
         "id": job_id, "issue": issue["number"], "title": issue["title"], "issue_url": issue["url"],
@@ -1043,7 +1118,7 @@ def cmd_queue():
         if j["stage"] not in TERMINAL and j["pr"] and pr_state(j) == "MERGED":
             save(advance(sync(j), "merged"))
     issues = gh_json("issue", "list", "--label", LABELS["queue"], "--state", "open",
-                     "--limit", "200", "--json", "number,title")
+                     "--limit", "200", "--json", "number,title,labels")
     open_numbers = {i["number"] for i in issues}
     running_rows, replied_rows, new_rows, other_rows = [], [], [], []
     blockers, unreadable = {}, {}
@@ -1057,7 +1132,10 @@ def cmd_queue():
     for issue in sorted(issues, key=lambda i: i["number"]):
         n = issue["number"]
         j = jobs.get(n)
-        if not j:
+        if not j and lock_label() in {l["name"] for l in issue["labels"]}:
+            other_rows.append(("skip", n, "-", "-", f"locked by another factory; remove the {lock_label()} "
+                                                    "label on GitHub if no factory is working on it"))
+        elif not j:
             lookup(n)
             new_rows.append(("new", n, "-", "-", issue["title"]))
         elif j["stage"] == "needs-info":
@@ -1080,7 +1158,8 @@ def cmd_queue():
             other_rows.append(("skip", n, j["id"], j["stage"], "merged"))
         elif j["stage"] == "failed":
             other_rows.append(("skip", n, j["id"], j["stage"], f"failed; see factory/jobs/{j['id']}/failed.md, "
-                               f"delete factory/jobs/{j['id']} to start over"))
+                               f"delete factory/jobs/{j['id']} and remove the {lock_label()} label "
+                               "to start over"))
         else:
             lookup(n)
             running_rows.append(("resume", n, j["id"], j["stage"], f"round {j['round']}"))
@@ -1345,6 +1424,7 @@ def cmd_cancel(job, reason):
         "issue", issue, f"### Factory: cancelled\n\n{reason}\n\nCancelled in {where}."))
     for name in (LABELS["queue"], LABELS["needs_info"], LABELS["needs_human"]):
         attempt(f"remove the label {name} from issue #{issue}", lambda: label("issue", issue, remove=name))
+    attempt(f"remove the {lock_label()} label from issue #{issue}", lambda: label("issue", issue, remove=lock_label()))
     if not job["pr"] and attempt(f"look up the PR from {job['branch']}", lambda: record_open_pr(job),
                                  "close it by hand if there is one"):
         save(job)

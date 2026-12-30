@@ -43,6 +43,8 @@ class JobTestCase(unittest.TestCase):
         self.sent = []
         self.open_prs = []
         self.label_fails = False
+        self.timeline = []
+        self.comment_id = 100
 
         def fake_run(cmd, cwd=None, check=True):
             self.calls.append(cmd)
@@ -62,6 +64,14 @@ class JobTestCase(unittest.TestCase):
                 out = "[]"
             elif cmd[:2] == ["gh", "api"] and cmd[2] == "user":
                 out = "me\n"
+            elif cmd[:4] == ["gh", "api", "-X", "POST"] and cmd[4].endswith("/comments"):
+                # A claim comment: GitHub lists it on the issue's timeline.
+                self.comment_id += 1
+                self.timeline.append({"event": "commented", "id": self.comment_id,
+                                      "body": cmd[-1].removeprefix("body="), "author_association": "OWNER"})
+                out = json.dumps({"id": self.comment_id})
+            elif cmd[:2] == ["gh", "api"] and "/timeline" in cmd[-1]:
+                out = json.dumps([self.timeline])
             elif cmd[:3] == ["git", "fetch", "origin"] or cmd[:2] in (["git", "worktree"], ["git", "branch"]):
                 out = ""
             elif cmd[:2] == ["git", "status"]:
@@ -92,7 +102,7 @@ class JobTestCase(unittest.TestCase):
         self.worktree = Path(tempfile.mkdtemp())
 
     def add_issue(self, n):
-        self.issues.append({"number": n, "title": f"issue {n}"})
+        self.issues.append({"number": n, "title": f"issue {n}", "labels": [{"name": "factory"}]})
 
     def add_job(self, n, stage, round=1, **kw):
         job_id = f"{n:03d}-x"
@@ -386,7 +396,7 @@ class RetryFailedTest(JobTestCase):
             self.mod.cmd_queue()
         rows = out.getvalue().splitlines()
         self.assertIn("skip\t14\t014-x\tfailed\tfailed; see factory/jobs/014-x/failed.md, "
-                      "delete factory/jobs/014-x to start over", rows)
+                      "delete factory/jobs/014-x and remove the locked label to start over", rows)
         self.assertIn("new\t15\t-\t-\tissue 15", rows)
         self.assertFalse([r for r in rows if "\t16\t" in r], rows)
 

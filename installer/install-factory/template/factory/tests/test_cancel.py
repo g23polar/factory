@@ -19,6 +19,7 @@ ACCEPTED = ("intake", "spec", "spec-review", "build", "gate", "review", "approve
 REFUSED = ("merging", "merged", "rejected", "failed")
 NOT_REJECTABLE = ("spec", "spec-review", "build", "gate", "review", "approve", "paused")
 FACTORY_LABELS = ["factory", "factory:needs-info", "factory:needs-human"]
+ISSUE_LABELS = FACTORY_LABELS + ["locked"]
 REASON = "I'll do it myself.\n\n- `with` $(markdown)"
 
 
@@ -172,7 +173,7 @@ class CancelTest(CancelTestCase):
         ((*_, number, _, body),) = self.ran("gh", "issue", "comment")
         self.assertEqual(number, "14")
         self.assertEqual(body, f"{self.mod.MARKER}\n### Factory: cancelled\n\n{REASON}\n\nCancelled in spec.")
-        self.assertEqual(self.removed_labels("issue", 14), FACTORY_LABELS)
+        self.assertEqual(self.removed_labels("issue", 14), ISSUE_LABELS)
         self.assertEqual(self.ran("gh", "issue", "close"), [])
 
     def test_a_cancelled_job_frees_its_slot(self):
@@ -262,7 +263,7 @@ class CancelFailureTest(CancelTestCase):
         job = self.add_job(14, "review", pr=7)
         (line,) = self.warnings(self.cancel(job))
         self.assertIn("couldn't comment on issue #14; do it by hand", line)
-        self.assertEqual(self.removed_labels("issue", 14), FACTORY_LABELS)
+        self.assertEqual(self.removed_labels("issue", 14), ISSUE_LABELS)
         self.assertEqual(self.removed_labels("pr", 7), ["factory:needs-human"])
         self.assertEqual(len(self.ran("gh", "pr", "close", "7")), 1)
         self.assertEqual(len(self.ran("git", "push", "origin", "--delete", job["branch"])), 1)
@@ -282,7 +283,7 @@ class CancelFailureTest(CancelTestCase):
             f"job: couldn't remove the worktree {job['worktree']}",
             "job: couldn't delete the local branch factory/014-x",
             "job: couldn't delete the remote branch factory/014-x"])
-        self.assertEqual(self.removed_labels("issue", 14), FACTORY_LABELS)
+        self.assertEqual(self.removed_labels("issue", 14), ISSUE_LABELS)
 
 
 class RejectUnchangedTest(CancelTestCase):
