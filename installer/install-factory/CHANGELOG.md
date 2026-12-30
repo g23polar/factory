@@ -2,6 +2,19 @@
 
 Newest first. Each version has one section under a line that is exactly `## X.Y.Z`.
 
+## 3.11.0
+
+### The factory
+- `job create` claims the issue before it makes the job: it adds the `locked` label, posts a "Factory: locked" claim comment and reads the issue's timeline. When two factories claim at once, the claim comment with the lowest id since the label was last removed wins; the other deletes its comment, leaves the label and refuses with `claimed it first`. Only claims from the repo's owner, members and collaborators count.
+- `job create` refuses an issue that already has the `locked` label. If GitHub fails mid-claim, it makes no job and leaves the label, and says to remove it by hand if no factory is working on the issue.
+- `job queue` shows a locked issue with no job here as `skip` ("locked by another factory"). It takes no slot and is never started.
+- Rejecting a job (at intake or with `job reject`) and `job cancel` remove the `locked` label, as a best-effort step that never blocks the move. Merged jobs leave it.
+- A failed job keeps its lock: its queue note now says to remove the `locked` label to start over.
+- The label's name is `config.json` `labels.locked`, `locked` when the key is missing. `job` creates the label on its first claim if the repo doesn't have it.
+
+### The installer
+- Creates the `locked` label ("A factory is working on this issue"), and writes `"locked": "locked"` into a new `config.json` `labels`.
+
 ## 3.10.0
 
 ### The factory
