@@ -376,6 +376,9 @@ want CHANGES in the last round. An autonomous job never goes to `needs-human` fr
    the `needs-info → intake` move refuse it. It comes back as `new` or `resume`
    once every blocker is closed. A running job that gains a blocker keeps
    going; its note only says `blocked by #<n> (added after start)`.
+   A `skip` line whose note says `locked by another factory` is an issue with
+   the `locked` label and no job here: another factory on the same remote
+   claimed it. It takes no slot and is never started.
 2. Start every `resume` and `new` line, nothing else. Don't judge issues
    yourself: every new issue goes to intake, which decides whether it gets
    built. For a new issue, `factory/bin/job create <n>` prints the job id;
@@ -409,7 +412,8 @@ For autonomous jobs, also:
 
 - `spec-review` waits for `/factory approve <n>`; don't resume it. The exception is
   an unfinished revision whose spec-writer is gone (see **/factory approve <n>**).
-- `failed` is never resumed.
+- `failed` is never resumed. A failed job keeps its issue's `locked` label: to
+  start it over, delete `factory/jobs/<id>` and remove the `locked` label.
 - `paused` is never resumed without the user (see **Paused jobs**).
 - `build` in the first round after a `job retry` gets a newly spawned builder with the
   task in **Stalled jobs**, unless one was already dispatched for this round
@@ -532,8 +536,10 @@ Run one issue with the same steps. If its job is `paused`, run
 `factory/bin/job unpause <id>` and go on as in **Paused jobs**. Otherwise, if
 `factory/bin/job queue` shows a job for it, resume that job; if not,
 `factory/bin/job create <n>`. If `job create` or `job advance` refuses because
-the issue is blocked, report its blockers from the error and stop. Finish with
-the summary line for that job.
+the issue is blocked, report its blockers from the error and stop. If
+`job create` refuses because the issue is locked (another factory has it, or
+claimed it first), report that and stop. Finish with the summary line for that
+job.
 
 ## /factory hack
 

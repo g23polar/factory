@@ -125,7 +125,7 @@ It writes:
 - The ignore lines, each added once. Committed mode: `.claude`, `CLAUDE.md`, `/factory/jobs/`,
   `/.worktrees/` in `.gitignore`. Local-only mode: the same lines plus `/factory/` and `/AGENTS.md`
   in `.git/info/exclude` (created if missing); `.gitignore` is never created or changed
-- GitHub labels `factory`, `factory:needs-info` and `factory:needs-human`, unless `--no-labels`
+- GitHub labels `factory`, `factory:needs-info`, `factory:needs-human` and `locked`, unless `--no-labels`
 
 It then runs verification: the factory's policy tests, `bash -n` on `checks.sh`
 and `factory/bin/job summary`. Exit 0 means all three passed. Read the JSON output.

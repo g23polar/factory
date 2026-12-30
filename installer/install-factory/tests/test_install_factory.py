@@ -325,6 +325,7 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(config["concurrency"], 1)
         self.assertEqual(config["autonomy"], {"poll_minutes": 10, "retries": 1})
         self.assertEqual(config["labels"]["failed"], "factory:failed")
+        self.assertEqual(config["labels"]["locked"], "locked")
 
     def test_generated_checks_pass_and_fail_correctly(self):
         repo = make_repo()

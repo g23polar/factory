@@ -129,6 +129,7 @@ LABELS = {
     "factory:needs-info": ("FBCA04", "Factory is waiting for the author"),
     "factory:needs-human": ("D93F0B", "Factory escalated this job to a human"),
     "factory:failed": ("B60205", "Factory gave up on this job"),
+    "locked": ("5319E7", "A factory is working on this issue"),
 }
 
 GITIGNORE_LINES = [".claude", "CLAUDE.md", "/factory/jobs/", "/.worktrees/"]
@@ -615,7 +616,7 @@ def default_config(answers, base_branch):
         "base_branch": answers.get("base_branch") or base_branch,
         "merge_method": "merge",
         "labels": {"queue": "factory", "needs_info": "factory:needs-info", "needs_human": "factory:needs-human",
-                   "failed": "factory:failed"},
+                   "failed": "factory:failed", "locked": "locked"},
         "routing": {"low": {"code": "opus"}, "medium": {"code": "opus"}, "high": {"code": "opus"}},
         "surface_reviewers": {"ui": {"ux": "sonnet", "ui": "opus"}, "security": {"security": "opus"}},
         "protected_paths": ["factory/checks.sh", "factory/config.json", "factory/bin/*", "factory/tests/*",

@@ -31,6 +31,9 @@ decide and record each assumption in the file they write. A stalled autonomous j
 An autonomous job the orchestrator can't move on (for example, its agent died) goes to `paused` with
 `factory/bin/job pause <id>` and a reason on stdin, saved in `paused.md`. It holds no concurrency slot
 and comes back only when the user types `/factory run <n>`, which runs `factory/bin/job unpause <id>`.
+`factory/bin/job create` locks the issue it takes with the `locked` label, so no other factory on the
+same remote starts it; rejecting or cancelling the job removes the `locked` label, and removing it by hand
+frees a stale lock. (The `locked` label is unrelated to `factory/bin/locked`, the test-resource lock.)
 
 Every checkout of this repo on the machine shares its test resources. Run anything that
 uses a shared one through `factory/bin/locked --max <seconds> <resource> <cmd>` (e.g.

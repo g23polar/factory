@@ -48,6 +48,13 @@ class SpecReviewTest(unittest.TestCase):
                 out = "[]"
             elif cmd[:2] == ["gh", "api"] and cmd[2] == "user":
                 out = "me\n"
+            elif cmd[:3] == ["gh", "label", "create"]:
+                out = ""
+            elif cmd[:4] == ["gh", "api", "-X", "POST"]:
+                out = '{"id": 1}'
+            elif cmd[:2] == ["gh", "api"] and "/timeline" in cmd[-1]:
+                out = json.dumps([[{"event": "commented", "id": 1, "body": "<!-- factory-lock -->",
+                                    "author_association": "OWNER"}]])
             elif cmd[:3] == ["git", "fetch", "origin"] or cmd[:3] == ["git", "worktree", "add"]:
                 out = ""
             else:
@@ -65,7 +72,7 @@ class SpecReviewTest(unittest.TestCase):
         self.mod.cost_usd = lambda job: 0.0
 
     def add_issue(self, n):
-        self.issues.append({"number": n, "title": f"issue {n}"})
+        self.issues.append({"number": n, "title": f"issue {n}", "labels": [{"name": "factory"}]})
 
     def add_job(self, n, stage, round=0, spec=True, **kw):
         job_id = f"{n:03d}-x"
