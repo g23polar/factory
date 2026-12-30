@@ -321,9 +321,11 @@ Type: `string`. Default: `"merge"`
 How approved PRs are merged with `gh pr merge`.
 
 #### `labels`
-Type: `object`. Default: `{"queue": "factory", "needs_info": "factory:needs-info", "needs_human": "factory:needs-human", "failed": "factory:failed"}`
+Type: `object`. Default: `{"queue": "factory", "needs_info": "factory:needs-info", "needs_human": "factory:needs-human", "failed": "factory:failed", "locked": "locked"}`
 
-The GitHub labels used as job state. The installer creates them.
+The GitHub labels used as job state. The installer creates them, and `job` creates `locked` on first use (a repo
+updated from an older version may not have it yet). `locked` marks an issue a factory has claimed, so no other
+factory on the same remote starts it.
 
 #### `routing`
 Type: `object`. Default: `opus` for the code reviewer at every risk level
